@@ -1,0 +1,88 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+// Each entry upgrades the schema by one version. Append only, never edit an old one.
+const MIGRATIONS = [
+  `
+  CREATE TABLE users (
+    id            INTEGER PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name  TEXT NOT NULL,
+    title         TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    is_admin      INTEGER NOT NULL DEFAULT 0,
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX sessions_user ON sessions(user_id);
+
+  CREATE TABLE seasons (
+    id         INTEGER PRIMARY KEY,
+    number     INTEGER NOT NULL UNIQUE,
+    player1_id INTEGER REFERENCES users(id),
+    player2_id INTEGER REFERENCES users(id),
+    started_at TEXT NOT NULL,
+    ended_at   TEXT,
+    CHECK (player1_id IS NULL OR player2_id IS NULL OR player1_id <> player2_id)
+  ) STRICT;
+
+  CREATE TABLE points (
+    id          INTEGER PRIMARY KEY,
+    season_id   INTEGER NOT NULL REFERENCES seasons(id),
+    winner_id   INTEGER NOT NULL REFERENCES users(id),
+    loser_id    INTEGER NOT NULL REFERENCES users(id),
+    created_by  INTEGER NOT NULL REFERENCES users(id),
+    reason      TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN
+                  ('pending', 'disputed', 'approved', 'rejected', 'withdrawn', 'expired')),
+    created_at  TEXT NOT NULL,
+    dispute     TEXT,
+    disputed_at TEXT,
+    decided_at  TEXT,
+    decided_by  INTEGER REFERENCES users(id),
+    CHECK (winner_id <> loser_id)
+  ) STRICT;
+  CREATE INDEX points_season ON points(season_id);
+  `
+];
+
+export function openDatabase(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+
+  const current = db.prepare('PRAGMA user_version').get().user_version;
+  for (let version = current; version < MIGRATIONS.length; version++) {
+    transaction(db, () => {
+      db.exec(MIGRATIONS[version]);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
+    });
+  }
+
+  if (!db.prepare('SELECT 1 FROM seasons').get()) {
+    db.prepare('INSERT INTO seasons (number, started_at) VALUES (1, ?)').run(new Date().toISOString());
+  }
+  return db;
+}
+
+// `work` must be synchronous: everything on this connection then runs inside the transaction.
+export function transaction(db, work) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}

@@ -1,0 +1,16 @@
+services:
+  skillissue:
+    image: ghcr.io/sparkleypie/skillissue:latest
+    # To build it yourself instead of pulling: docker compose up --build
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Decides when a new month starts for the monthly champion.
+      TZ: Europe/Amsterdam
+    volumes:
+      - skillissue-data:/data
+
+volumes:
+  skillissue-data:

@@ -1,0 +1,73 @@
+# ◈ SKILL ISSUE
+
+**The Ego Wars.** A scoreboard for two colleagues who are both always right.
+Friendship is temporary. Evidence is permanent.
+
+[![GitHubActionsBuilds](https://github.com/Sparkleypie/SkillIssue/actions/workflows/githubactionsbuilds.yml/badge.svg)](https://github.com/Sparkleypie/SkillIssue/actions/workflows/githubactionsbuilds.yml)
+
+## How it works
+
+- **Claim a point** and your opponent has to approve it, reject it or dispute it.
+- **Admit defeat** and your opponent gets the point immediately. The button does not make this easy.
+- **Disputes** end when one of the two gives in.
+- Lose three times in a row and you enter **Salty Mode** as an *Unreliable Source*.
+- There are also statistics, monthly champions, achievements, a Hall of Shame and seasons.
+
+Scores update live on every device, and the site can be installed as an app on your phone.
+
+Two operators fight in the arena at a time. Everyone else with an account is a spectator.
+Only an admin can create accounts, choose the contenders and start a new season.
+
+## Run it with Docker
+
+```sh
+docker run -d --name skillissue -p 3000:3000 -v skillissue-data:/data --restart unless-stopped ghcr.io/sparkleypie/skillissue:latest
+```
+
+Or use the included [docker-compose.yml](docker-compose.yml) with `docker compose up -d`.
+
+Open <http://localhost:3000>. On the first boot you create the admin account. Whoever gets there
+first becomes the admin, so do this before you share the link.
+
+Everything is stored in one SQLite database in the `/data` volume. If you mount a folder instead
+of a volume, it has to be writable for user id 1000.
+
+| Variable      | Default                             | Purpose                                                      |
+|---------------|-------------------------------------|--------------------------------------------------------------|
+| `PORT`        | `3000`                              | Port inside the container                                    |
+| `DATA_DIR`    | `/data`                             | Folder for the database                                      |
+| `TZ`          | `UTC`                               | Time zone that decides when a month starts                   |
+| `TRUST_PROXY` | `loopback, linklocal, uniquelocal`  | Reverse proxies that may report the visitor's address and HTTPS |
+
+Put it behind a reverse proxy with HTTPS if it is reachable from the internet. Phones also need
+HTTPS to install it as an app.
+
+## Run it locally
+
+Needs Node.js 24 or newer.
+
+```sh
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>. A local admin is created for you: `Blackstar` with password
+`superanus123`. That account comes from [dev.env](dev.env), which is only used by `npm run dev`
+and only listens on your own computer. The container does not have it.
+
+The local database is `data/skillissue.db`. Delete the `data` folder to start over.
+
+| Command         | Purpose                                                    |
+|-----------------|------------------------------------------------------------|
+| `npm test`      | Run the tests                                              |
+| `npm run build` | Build the web app into `dist`                              |
+| `npm start`     | Run the built app like the container does, with first boot setup |
+
+## Tech
+
+Vue 3 and Vite, Express, and the SQLite that is built into Node.js. The rules of the game live in
+[server/game.js](server/game.js).
+
+Every push builds a container for amd64 and arm64 and publishes it to
+[ghcr.io](https://github.com/Sparkleypie/SkillIssue/pkgs/container/skillissue): `latest` and
+`1.0.x` from `main`, `beta_<branch>` and `1.0.x-beta` from other branches.
