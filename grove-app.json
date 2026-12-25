@@ -1,0 +1,24 @@
+{
+  "slug": "skillissue",
+  "name": "Skill Issue",
+  "blurb": "The Ego Wars. Friendship is temporary. Evidence is permanent.",
+  "claim": "ga_Y9rqBuCD_JRr012i4c4NV_TV",
+  "port": 3000,
+  "health": "/api/health",
+  "data_path": "/data",
+  "env": {
+    "TZ": "Europe/Amsterdam",
+    "PUSH_CONTACT": "https://skillissue.apps.grovestreet.zip"
+  },
+  "access": { "method": "casino", "who": "developers" },
+  "egress": {
+    "internet": "filtered",
+    "allow": [
+      "fcm.googleapis.com:443",
+      "jmt17.google.com:443",
+      "*.push.services.mozilla.com:443",
+      "*.push.apple.com:443",
+      "*.notify.windows.com:443"
+    ]
+  }
+}
