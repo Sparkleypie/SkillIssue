@@ -72,17 +72,44 @@ const MIGRATIONS = [
     public_key  TEXT NOT NULL,
     private_key TEXT NOT NULL
   ) STRICT;
+  `,
+  `
+  -- Everyone plays. The two player columns only still say who fought in seasons that ended earlier.
+  UPDATE seasons SET player1_id = NULL, player2_id = NULL WHERE ended_at IS NULL;
+  UPDATE users SET title = 'The New Challenger' WHERE title = 'Spectator';
+
+  -- What both sides say after the dispute itself, which stays in points.dispute.
+  CREATE TABLE answers (
+    id         INTEGER PRIMARY KEY,
+    point_id   INTEGER NOT NULL REFERENCES points(id),
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    body       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX answers_point ON answers(point_id);
+
+  -- Second opinions of the other players, once one side has asked for them.
+  ALTER TABLE points ADD COLUMN jury_at TEXT;
+  CREATE TABLE votes (
+    point_id   INTEGER NOT NULL REFERENCES points(id),
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    side_id    INTEGER NOT NULL REFERENCES users(id),
+    remark     TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (point_id, user_id)
+  ) STRICT;
   `
 ];
 
-export function openDatabase(file) {
+// Tests pass a lower `target` to get a database as an older version left it behind.
+export function openDatabase(file, target = MIGRATIONS.length) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
 
   const db = new DatabaseSync(file);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
 
   const current = db.prepare('PRAGMA user_version').get().user_version;
-  for (let version = current; version < MIGRATIONS.length; version++) {
+  for (let version = current; version < target; version++) {
     transaction(db, () => {
       db.exec(MIGRATIONS[version]);
       db.exec(`PRAGMA user_version = ${version + 1}`);

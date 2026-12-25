@@ -1,7 +1,7 @@
 <script setup>
 import { BrainCircuit, Bug, Cpu, Droplet, FileWarning, Rocket, ServerCrash, Skull, TriangleAlert, VenetianMask, Wrench } from '@lucide/vue';
 import { formatDate } from '../format.js';
-import { playerById, sideOf, store } from '../store.js';
+import { nameOf, store, toneOf } from '../store.js';
 
 const icons = {
   'first-blood': Droplet, 'know-it-all': BrainCircuit, 'technical-supremacy': Cpu, 'trust-me': Wrench,
@@ -21,12 +21,10 @@ const progressOf = (player, id) => player.achievements.find((entry) => entry.id 
           <h2>{{ award.name }}</h2>
           <p class="muted">{{ award.rule }}</p>
           <ul class="progress">
-            <template v-for="(player, side) in store.game.players" :key="side">
-              <li v-if="player" class="tag break" :class="progressOf(player, award.id).unlockedAt ? (side === 0 ? 'purple' : 'cyan') : ''">
-                {{ player.displayName }}:
-                {{ progressOf(player, award.id).unlockedAt ? formatDate(progressOf(player, award.id).unlockedAt) : `${progressOf(player, award.id).progress}/${award.goal}` }}
-              </li>
-            </template>
+            <li v-for="player in store.game.players" :key="player.id" class="tag break" :class="progressOf(player, award.id).unlockedAt ? ['earned', toneOf(player.id)] : ''">
+              {{ player.displayName }}:
+              {{ progressOf(player, award.id).unlockedAt ? formatDate(progressOf(player, award.id).unlockedAt) : `${progressOf(player, award.id).progress}/${award.goal}` }}
+            </li>
           </ul>
         </div>
       </li>
@@ -40,7 +38,7 @@ const progressOf = (player, id) => player.achievements.find((entry) => entry.id 
       <li v-for="(defeat, index) in store.game.hallOfShame" :key="defeat.pointId" class="defeat">
         <span class="rank">{{ index + 1 }}</span>
         <div class="info">
-          <strong class="break" :class="sideOf(defeat.loserId) === 0 ? 'purple' : 'cyan'">{{ playerById(defeat.loserId)?.displayName }}</strong>
+          <p class="break"><strong :class="toneOf(defeat.loserId)">{{ nameOf(defeat.loserId) }}</strong> <span class="muted">against {{ nameOf(defeat.winnerId) }}</span></p>
           <p class="break">{{ defeat.reason }}</p>
           <p class="muted small">{{ defeat.verdict }} {{ formatDate(defeat.at) }}</p>
         </div>
@@ -58,6 +56,7 @@ const progressOf = (player, id) => player.achievements.find((entry) => entry.id 
 h2 { font-size: 15px; font-weight: 600; }
 .progress { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .progress .tag { white-space: normal; border-radius: 12px; }
+.progress .earned { border-color: color-mix(in srgb, currentColor 50%, var(--bg)); }
 .defeat { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .rank { font-size: 24px; font-weight: 600; color: var(--red); line-height: 1.2; min-width: 20px; }
 </style>

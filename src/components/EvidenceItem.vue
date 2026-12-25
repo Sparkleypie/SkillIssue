@@ -1,35 +1,53 @@
 <script setup>
 import { Archive, Gavel, Swords, ThumbsDown, Trophy } from '@lucide/vue';
 import { computed } from 'vue';
+import CaseFile from './CaseFile.vue';
 import { formatDateTime } from '../format.js';
-import { playerById, sideOf } from '../store.js';
+import { nameOf, toneOf } from '../store.js';
 
 const props = defineProps({ point: { type: Object, required: true } });
 
-const winner = computed(() => playerById(props.point.winnerId)?.displayName ?? 'Someone');
-const loser = computed(() => playerById(props.point.loserId)?.displayName ?? 'Someone');
-const color = computed(() => (sideOf(props.point.winnerId) === 0 ? 'purple' : 'cyan'));
+const winner = computed(() => nameOf(props.point.winnerId));
+const loser = computed(() => nameOf(props.point.loserId));
 
 const view = computed(() => ({
-  approved: { icon: Trophy, title: `${winner.value} was right.` },
-  pending: { icon: Gavel, title: `${winner.value} claims to be right.`, tag: 'PENDING', tone: 'amber' },
+  approved: { icon: Trophy, title: `${winner.value} was right, ${loser.value} was not.` },
+  pending: { icon: Gavel, title: `${winner.value} claims ${loser.value} was wrong.`, tag: 'PENDING', tone: 'amber' },
   disputed: { icon: Swords, title: `${winner.value} and ${loser.value} disagree.`, tag: 'DISPUTED', tone: 'red' },
-  rejected: { icon: ThumbsDown, title: `${winner.value} was not right.`, tag: 'REJECTED', tone: 'red' },
+  rejected: { icon: ThumbsDown, title: `${winner.value} was wrong about ${loser.value}.`, tag: 'REJECTED', tone: 'red' },
   withdrawn: { icon: Archive, title: `${winner.value} took it back.`, tag: 'WITHDRAWN' },
-  expired: { icon: Archive, title: `${winner.value} ran out of season.`, tag: 'EXPIRED' }
+  expired: { icon: Archive, title: `${winner.value} and ${loser.value} ran out of season.`, tag: 'EXPIRED' }
 })[props.point.status]);
+
+const ending = computed(() => {
+  const { point } = props;
+  if (point.byJury) {
+    const votes = point.votes.filter((vote) => vote.sideId === (point.status === 'approved' ? point.winnerId : point.loserId)).length;
+    return `decided by second opinion, ${votes}-${point.votes.length - votes}`;
+  }
+  if (point.status === 'approved') {
+    if (point.createdBy === point.loserId) return `confessed by ${loser.value}`;
+    return point.disputedAt ? `${loser.value} gave in` : `accepted by ${loser.value}`;
+  }
+  if (point.status === 'rejected') return point.disputedAt ? `${winner.value} backed down` : `rejected by ${loser.value}`;
+  return '';
+});
 </script>
 
 <template>
   <li class="evidence" :class="point.status">
-    <component :is="view.icon" :size="18" :class="point.status === 'approved' ? color : 'muted'" />
+    <component :is="view.icon" :size="18" :class="point.status === 'approved' ? toneOf(point.winnerId) : 'muted'" />
     <div class="body">
       <strong class="break">{{ view.title }}</strong>
       <p class="muted break reason">{{ point.reason }}</p>
-      <p class="muted small">
+      <p class="muted small break">
         <time :datetime="point.createdAt">{{ formatDateTime(point.createdAt) }}</time>
-        <template v-if="point.status === 'approved' && point.createdBy === point.loserId"> · confessed by {{ loser }}</template>
+        <template v-if="ending"> · {{ ending }}</template>
       </p>
+      <details v-if="point.dispute !== null">
+        <summary class="small">Read the case file</summary>
+        <div class="file"><CaseFile :point="point" /></div>
+      </details>
     </div>
     <span v-if="point.status === 'approved'" class="plus">+1</span>
     <span v-else class="tag" :class="view.tone">{{ view.tag }}</span>
@@ -43,4 +61,6 @@ const view = computed(() => ({
 strong { font-weight: 600; }
 .rejected .reason, .withdrawn .reason, .expired .reason { text-decoration: line-through; }
 .plus { color: var(--green); }
+summary { width: fit-content; padding: 6px 0; color: var(--purple); cursor: pointer; }
+.file { display: grid; gap: 12px; padding: 6px 0; }
 </style>

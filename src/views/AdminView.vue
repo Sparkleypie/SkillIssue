@@ -1,22 +1,18 @@
 <script setup>
-import { ArrowLeft, Crown, Shield, UserPlus } from '@lucide/vue';
+import { ArrowLeft, UserPlus } from '@lucide/vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import BaseDialog from '../components/BaseDialog.vue';
 import { twoDigits } from '../format.js';
-import { call, refresh, showSeason, store, toast } from '../store.js';
+import { call, refresh, showSeason, store, toast, toneOf } from '../store.js';
 
 const users = ref(null);
 const season = ref(null);
 const dialog = ref(null); // { type: 'create' | 'edit' | 'password' | 'delete' | 'season', user }
 const form = reactive({});
-const contenders = reactive({ player1Id: null, player2Id: null });
 const error = ref('');
 const pageError = ref('');
 const busy = ref(false);
 
-const active = computed(() => users.value.filter((user) => user.isActive));
-const contendersChanged = computed(() =>
-  contenders.player1Id !== season.value.player1Id || contenders.player2Id !== season.value.player2Id);
 const headings = computed(() => ({
   create: 'RECRUIT AN OPERATOR',
   edit: `EDIT ${dialog.value?.user?.displayName}`,
@@ -25,14 +21,10 @@ const headings = computed(() => ({
   season: `START SEASON ${twoDigits((season.value?.number ?? 0) + 1)}?`
 })[dialog.value?.type]);
 
-const slotOf = (user) => (user.id === season.value.player1Id ? 1 : user.id === season.value.player2Id ? 2 : 0);
-
 async function load() {
   const data = await call('GET', '/admin');
   users.value = data.users;
   season.value = data.season;
-  contenders.player1Id = data.season.player1Id;
-  contenders.player2Id = data.season.player2Id;
 }
 onMounted(() => load().catch((failure) => { pageError.value = failure.message; }));
 
@@ -42,7 +34,6 @@ function open(type, user = null) {
   if (type === 'create') Object.assign(form, { username: '', displayName: '', title: '', password: '', isAdmin: false });
   if (type === 'edit') Object.assign(form, { displayName: user.displayName, title: user.title, isAdmin: user.isAdmin, isActive: user.isActive });
   if (type === 'password') Object.assign(form, { password: '' });
-  if (type === 'season') Object.assign(form, { player1Id: season.value.player1Id, player2Id: season.value.player2Id });
   dialog.value = { type, user };
 }
 
@@ -73,18 +64,6 @@ async function submit() {
   busy.value = false;
 }
 
-async function saveContenders() {
-  busy.value = true;
-  try {
-    await call('PUT', '/admin/contenders', { ...contenders });
-    toast('Contenders locked and loaded.');
-    await refresh();
-    await load();
-  } catch (failure) {
-    toast(failure.message, { kind: 'error' });
-  }
-  busy.value = false;
-}
 </script>
 
 <template>
@@ -100,16 +79,14 @@ async function saveContenders() {
       <ul class="stack">
         <li v-for="user in users" :key="user.id" class="card operator" :class="{ inactive: !user.isActive }">
           <div class="head">
-            <Crown v-if="slotOf(user) === 1" :size="20" class="purple" aria-label="Contender 1" />
-            <Shield v-else-if="slotOf(user) === 2" :size="20" class="cyan" aria-label="Contender 2" />
             <div class="who">
-              <h3 class="break">{{ user.displayName }}</h3>
+              <h3 class="break" :class="toneOf(user.id)">{{ user.displayName }}</h3>
               <p class="muted small break">@{{ user.username }}<template v-if="user.title"> · {{ user.title }}</template></p>
             </div>
             <div class="tags">
               <span v-if="user.isAdmin" class="tag amber">ADMIN</span>
               <span v-if="!user.isActive" class="tag red">DEACTIVATED</span>
-              <span v-if="!slotOf(user) && user.isActive" class="tag">SPECTATOR</span>
+              <span v-if="user.isActive && user.mustChangePassword" class="tag">NOT SIGNED IN YET</span>
             </div>
           </div>
           <div class="button-row">
@@ -122,24 +99,6 @@ async function saveContenders() {
         </li>
       </ul>
       <button class="button block recruit" @click="open('create')"><UserPlus :size="18" />RECRUIT AN OPERATOR</button>
-    </section>
-
-    <hr>
-    <section>
-      <h2 class="section-title">CONTENDERS</h2>
-      <form class="stack" @submit.prevent="saveContenders">
-        <div class="pair">
-          <div v-for="(key, index) in ['player1Id', 'player2Id']" :key="key">
-            <label :for="key" :class="index === 0 ? 'purple' : 'cyan'">PLAYER 0{{ index + 1 }}</label>
-            <select :id="key" v-model="contenders[key]" :disabled="season.contendersLocked">
-              <option :value="null">Nobody</option>
-              <option v-for="user in active" :key="user.id" :value="user.id">{{ user.displayName }}</option>
-            </select>
-          </div>
-        </div>
-        <p v-if="season.contendersLocked" class="muted">This season already has evidence. Start a new season to change who is fighting.</p>
-        <button v-else class="button" :disabled="busy || !contendersChanged">SAVE CONTENDERS</button>
-      </form>
     </section>
 
     <hr>
@@ -178,16 +137,7 @@ async function saveContenders() {
       </template>
       <p v-if="dialog.type === 'delete'" class="muted">This cannot be undone. Operators with a history in the arena cannot be deleted, only deactivated.</p>
       <template v-if="dialog.type === 'season'">
-        <p class="muted">Season {{ twoDigits(season.number) }} will be closed for good. Open claims and disputes expire without a point.</p>
-        <div class="pair">
-          <div v-for="(key, index) in ['player1Id', 'player2Id']" :key="key">
-            <label :for="`season-${key}`" :class="index === 0 ? 'purple' : 'cyan'">PLAYER 0{{ index + 1 }}</label>
-            <select :id="`season-${key}`" v-model="form[key]">
-              <option :value="null">Nobody</option>
-              <option v-for="user in active" :key="user.id" :value="user.id">{{ user.displayName }}</option>
-            </select>
-          </div>
-        </div>
+        <p class="muted">Season {{ twoDigits(season.number) }} will be closed for good. Open claims and disputes expire without a point. Everyone starts again at zero.</p>
       </template>
       <p class="error" role="alert">{{ error }}</p>
       <button class="button" :class="{ danger: dialog.type === 'delete' }" :disabled="busy">
@@ -208,7 +158,5 @@ h1 { font-size: 20px; font-weight: 600; text-align: center; margin: 8px 0 4px; }
 h3 { font-size: 16px; font-weight: 600; line-height: 1.3; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; justify-content: end; }
 .recruit { margin-top: 16px; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .season-text { margin-bottom: 14px; }
-select:disabled { opacity: .6; }
 </style>

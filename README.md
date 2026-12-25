@@ -1,6 +1,6 @@
 # ◈ SKILL ISSUE
 
-**The Ego Wars.** A scoreboard for two colleagues who are both always right.
+**The Ego Wars.** A scoreboard for colleagues who are all always right.
 Friendship is temporary. Evidence is permanent.
 
 [![GitHubActionsBuilds](https://github.com/Sparkleypie/SkillIssue/actions/workflows/githubactionsbuilds.yml/badge.svg)](https://github.com/Sparkleypie/SkillIssue/actions/workflows/githubactionsbuilds.yml)
@@ -9,15 +9,19 @@ Friendship is temporary. Evidence is permanent.
 
 - **Claim a point** and your opponent has to approve it, reject it or dispute it.
 - **Admit defeat** and your opponent gets the point immediately. The button does not make this easy.
-- **Disputes** end when one of the two gives in.
+- **Disputes** go back and forth: both sides take turns answering until one gives in.
+- **Second opinion**: either side of a dispute can call in the other players. The accused can do so
+  once the claimant has answered. One verdict decides it, or with three or more others the first
+  side that gets two.
 - Lose three times in a row and you enter **Salty Mode** as an *Unreliable Source*.
-- There are also statistics, monthly champions, achievements, a Hall of Shame and seasons.
+- **Everything is on the record**: every player can read every claim, argument and verdict.
+- There are also statistics, who beats whom, monthly champions, achievements, a Hall of Shame and seasons.
 
 Scores update live on every device, and the site can be installed as an app on your phone.
 Turn on notifications in Settings to hear about every claim, confession and dispute right away.
 
-Two operators fight in the arena at a time. Everyone else with an account is a spectator.
-Only an admin can create accounts, choose the contenders and start a new season. Whoever gets a
+Everyone with an account plays, and anyone can take on anyone.
+Only an admin can create accounts and start a new season. Whoever gets a
 password from an admin has to replace it at the first sign-in.
 
 ## Run it with Docker

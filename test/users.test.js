@@ -40,7 +40,7 @@ test('only an admin can manage accounts', async (t) => {
     assert.equal((await client.post('/api/admin/users', account)).status, status);
     assert.equal((await client.patch(`/api/admin/users/${ids.rival}`, { isAdmin: true })).status, status);
     assert.equal((await client.post(`/api/admin/users/${ids.admin}/password`, { password: PASSWORD })).status, status);
-    assert.equal((await client.delete(`/api/admin/users/${ids.spectator}`)).status, status);
+    assert.equal((await client.delete(`/api/admin/users/${ids.witness}`)).status, status);
   }
   assert.equal((await anonymous.get('/api/state')).status, 401);
   assert.equal((await admin.post('/api/admin/users', account)).status, 201);
@@ -77,7 +77,7 @@ test('a handed out password has to be replaced before anything else', async (t) 
   for (const path of ['/api/state', '/api/events', '/api/push', '/api/admin']) {
     assert.equal((await newcomer.get(path)).status, 403, path);
   }
-  assert.equal((await newcomer.post('/api/points', { winnerId: ids.admin })).status, 403);
+  assert.equal((await newcomer.post('/api/points', { winnerId: ids.admin, loserId: ids.rival })).status, 403);
 
   const change = (newPassword) => newcomer.post('/api/me/password', { currentPassword: HANDED_OUT, newPassword });
   assert.equal((await change(HANDED_OUT)).status, 400, 'keeping the same one does not count');
@@ -93,18 +93,25 @@ test('a handed out password has to be replaced before anything else', async (t) 
 });
 
 test('accounts with history are kept, others can be deleted', async (t) => {
-  const { admin, ids } = await startArena(t);
-  assert.equal((await admin.delete(`/api/admin/users/${ids.spectator}`)).status, 204);
-  await admin.post('/api/points', { winnerId: ids.rival });
-  assert.equal((await admin.delete(`/api/admin/users/${ids.rival}`)).status, 409);
-});
+  const { url, admin, rival, witness, ids } = await startArena(t);
+  await admin.post('/api/admin/users', { username: 'dave', password: PASSWORD });
+  const { users } = (await admin.get('/api/admin')).data;
+  assert.equal(users.at(-1).title, "The Devil's Advocate");
+  assert.equal((await admin.delete(`/api/admin/users/${users.at(-1).id}`)).status, 204);
+  assert.equal((await admin.get('/api/state')).data.players.length, 3);
 
-test('deleting a contender without history frees the slot for the next operator', async (t) => {
-  const { admin, ids } = await startArena(t);
-  assert.equal((await admin.delete(`/api/admin/users/${ids.rival}`)).status, 204);
-  assert.equal((await admin.get('/api/state')).data.players[1], null);
-  assert.equal((await admin.post('/api/points', { winnerId: ids.admin })).status, 409);
-  const { data } = await admin.post('/api/admin/users', { username: 'erin', password: PASSWORD });
-  assert.equal((await admin.get('/api/state')).data.players[1].id, data.user.id);
-  assert.equal(data.user.title, 'The Counterargument');
+  // Judging someone else is history too.
+  const { id } = (await admin.post('/api/points', { winnerId: ids.admin, loserId: ids.rival })).data;
+  await rival.post(`/api/points/${id}/dispute`, { argument: 'No' });
+  assert.equal((await admin.delete(`/api/admin/users/${ids.witness}`)).status, 204);
+  await admin.post('/api/admin/users', { username: 'erin', password: PASSWORD });
+  const erin = createClient(url);
+  await erin.post('/api/login', { username: 'erin', password: PASSWORD });
+  await erin.post('/api/me/password', { currentPassword: PASSWORD, newPassword: 'my-own-password' });
+  await admin.post(`/api/points/${id}/summon`);
+  assert.equal((await erin.post(`/api/points/${id}/vote`, { sideId: ids.admin })).data.status, 'approved');
+  const { id: judge } = (await erin.get('/api/state')).data.me;
+  assert.equal((await admin.delete(`/api/admin/users/${judge}`)).status, 409);
+  assert.equal((await admin.delete(`/api/admin/users/${ids.rival}`)).status, 409);
+  assert.equal((await witness.get('/api/state')).status, 401);
 });

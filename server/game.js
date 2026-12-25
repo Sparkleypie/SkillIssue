@@ -20,7 +20,8 @@ const newTally = () => ({
   winStreak: 0, losingStreak: 0, longestWinStreak: 0, longestLosingStreak: 0,
   biggestLead: 0, biggestDeficit: 0,
   claimsApproved: 0, claimsRejected: 0, rejectedStreak: 0, longestRejectedStreak: 0,
-  confessions: 0, disputesFiled: 0, disputesWon: 0
+  confessions: 0, disputesFiled: 0, disputesWon: 0, verdictsGiven: 0,
+  beaten: {} // opponent id -> points taken from them
 });
 
 const monthOf = (iso) => {
@@ -42,6 +43,7 @@ function toEvents(points) {
 }
 
 function describeDefeat(point, streak) {
+  if (point.byJury) return { pain: 5 + streak, verdict: 'Overruled by a second opinion.' };
   if (point.disputedAt) return { pain: 4 + streak, verdict: 'Disputed it. Lost anyway.' };
   if (point.createdBy === point.loserId) return { pain: 2 + streak, verdict: 'Signed a full confession.' };
   if (streak >= SALTY_STREAK) return { pain: 1 + streak, verdict: `Defeat number ${streak} in a row.` };
@@ -53,6 +55,10 @@ export function scoreSeason(points, playerIds) {
   const unlocked = new Map([...tallies.keys()].map((id) => [id, new Map()]));
   const months = new Map();
   const defeats = [];
+
+  for (const { userId } of points.flatMap((point) => point.votes ?? [])) {
+    if (tallies.has(userId)) tallies.get(userId).verdictsGiven++;
+  }
 
   for (const { at, type, point } of toEvents(points)) {
     const winner = tallies.get(point.winnerId);
@@ -76,9 +82,11 @@ export function scoreSeason(points, playerIds) {
       loser.winStreak = 0;
       winner.longestWinStreak = Math.max(winner.longestWinStreak, winner.winStreak);
       loser.longestLosingStreak = Math.max(loser.longestLosingStreak, loser.losingStreak);
-      const gap = winner.score - loser.score;
-      winner.biggestLead = Math.max(winner.biggestLead, gap);
-      loser.biggestDeficit = Math.max(loser.biggestDeficit, gap);
+      winner.beaten[point.loserId] = (winner.beaten[point.loserId] ?? 0) + 1;
+      const best = (except) => Math.max(...[...tallies.values()].filter((tally) => tally !== except).map((tally) => tally.score));
+      winner.biggestLead = Math.max(winner.biggestLead, winner.score - best(winner));
+      // Only counts for whoever just lost: someone who has not played yet did not fall behind.
+      loser.biggestDeficit = Math.max(loser.biggestDeficit, best(loser) - loser.score);
       if (selfClaim) {
         winner.claimsApproved++;
         winner.rejectedStreak = 0;
@@ -90,7 +98,7 @@ export function scoreSeason(points, playerIds) {
       if (!months.has(month)) months.set(month, new Map());
       months.get(month).set(point.winnerId, (months.get(month).get(point.winnerId) ?? 0) + 1);
 
-      defeats.push({ pointId: point.id, loserId: point.loserId, reason: point.reason, at, ...describeDefeat(point, loser.losingStreak) });
+      defeats.push({ pointId: point.id, winnerId: point.winnerId, loserId: point.loserId, reason: point.reason, at, ...describeDefeat(point, loser.losingStreak) });
     }
 
     for (const [id, tally] of tallies) {
@@ -126,18 +134,21 @@ export function scoreSeason(points, playerIds) {
   };
 }
 
-export function commentary([p1, p2]) {
-  const line = (mine, theirs) => {
-    if (mine === 0 && theirs === 0) return 'Awaiting first blood';
-    if (mine === theirs) return 'Equally insufferable';
-    return mine > theirs ? 'Superior intellect' : 'Skill issue detected';
-  };
-  const [a, b] = [p1?.score ?? 0, p2?.score ?? 0];
-  let summary = 'Neither ego has been damaged. Yet.';
-  if (!p1 || !p2) summary = 'Two egos required. Recruit an opponent.';
-  else if (a !== b) {
-    const gap = Math.abs(a - b);
-    summary = `${a > b ? p1.displayName : p2.displayName} dominates by ${gap} ${gap === 1 ? 'point' : 'points'}.`;
-  } else if (a > 0) summary = 'Dead even. Both egos remain intact.';
-  return { lines: [line(a, b), line(b, a)], summary };
+export function commentary(players) {
+  const scores = players.map(({ score }) => score).sort((a, b) => b - a);
+  const [top = 0, second = 0] = scores;
+  const leaders = players.filter(({ score }) => score === top).map(({ displayName }) => displayName);
+
+  const lines = players.map(({ score }) => {
+    if (top === 0) return 'Awaiting first blood';
+    if (score < top) return 'Skill issue detected';
+    return leaders.length > 1 ? 'Equally insufferable' : 'Superior intellect';
+  });
+
+  let summary = `${leaders.slice(0, -1).join(', ')} and ${leaders.at(-1)} share the throne. For now.`;
+  if (players.length < 2) summary = 'Two egos required. Recruit an opponent.';
+  else if (top === 0) summary = players.length === 2 ? 'Neither ego has been damaged. Yet.' : 'No ego has been damaged. Yet.';
+  else if (leaders.length === 1) summary = `${leaders[0]} dominates by ${top - second} ${top - second === 1 ? 'point' : 'points'}.`;
+  else if (players.length === 2) summary = 'Dead even. Both egos remain intact.';
+  return { lines, summary };
 }

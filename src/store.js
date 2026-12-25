@@ -17,13 +17,14 @@ let events = null;
 let reconnectTimer = null;
 let latestRequest = 0;
 
-export const isPlayer = computed(() => store.game?.players.some((player) => player?.id === store.user?.id) ?? false);
 export const isArchive = computed(() => Boolean(store.game?.season.endedAt));
-export const needsMe = computed(() => store.game?.points.filter((point) => point.status === 'pending' && point.actions.includes('approve')) ?? []);
-export const playerById = (id) => store.game?.players.find((player) => player?.id === id);
+// Claims that wait for the signed-in user: to respond, to answer in a dispute or to judge one.
+export const needsMe = computed(() => store.game?.points.filter(({ status, actions }) =>
+  (status === 'pending' && actions.includes('approve')) || actions.includes('answer') || actions.includes('vote')) ?? []);
+export const nameOf = (id) => store.game?.players.find((player) => player.id === id)?.displayName ?? 'Someone';
 
-// 0 is player one (purple), 1 is player two (cyan).
-export const sideOf = (id) => store.game?.players.findIndex((player) => player?.id === id) ?? -1;
+// Everyone keeps the same color in every season. The names are always there too, for when colors repeat.
+export const toneOf = (id) => `tone-${(id - 1) % 8}`;
 
 export function toast(message, { kind = 'info', title = '' } = {}) {
   const id = Symbol();
@@ -97,8 +98,8 @@ export async function showSeason(number) {
 function announceAchievements(before, after) {
   if (!before || before.season.number !== after.season.number) return;
   for (const player of after.players) {
-    const previous = before.players.find((entry) => entry?.id === player?.id);
-    if (!player || !previous) continue;
+    const previous = before.players.find((entry) => entry.id === player.id);
+    if (!previous) continue;
     for (const { id, unlockedAt } of player.achievements) {
       if (!unlockedAt || previous.achievements.find((entry) => entry.id === id)?.unlockedAt) continue;
       const { name } = after.achievements.find((entry) => entry.id === id);

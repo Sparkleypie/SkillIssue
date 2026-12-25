@@ -2,34 +2,34 @@
 import { Crown, Shield, Skull } from '@lucide/vue';
 import { computed } from 'vue';
 import { twoDigits } from '../format.js';
+import { toneOf } from '../store.js';
 
-const props = defineProps({ player: { type: Object, default: null }, side: { type: Number, required: true } });
+const props = defineProps({ player: { type: Object, required: true } });
 
 const icon = computed(() => {
-  if (!props.player || props.player.salty) return Skull;
-  return props.side === 0 ? Crown : Shield;
+  if (props.player.salty) return Skull;
+  return props.player.rank === 1 && props.player.score > 0 ? Crown : Shield;
 });
 </script>
 
 <template>
-  <section class="player" :class="[side === 0 ? 'one' : 'two', { salty: player?.salty }]">
-    <div v-if="player?.salty" class="salt" aria-hidden="true"><i v-for="n in 14" :key="n" /></div>
+  <section class="player" :class="[toneOf(player.id), { salty: player.salty }]">
+    <div v-if="player.salty" class="salt" aria-hidden="true"><i v-for="n in 14" :key="n" /></div>
     <component :is="icon" :size="22" />
-    <h2 class="break">{{ player?.displayName ?? `Player 0${side + 1}` }}</h2>
-    <p class="muted break title">{{ player ? (player.salty ? 'Unreliable Source' : player.title) : 'Potential Skill Issue' }}</p>
-    <p class="score">{{ twoDigits(player?.score ?? 0) }}</p>
-    <p class="muted">{{ player?.line ?? 'Awaiting challenger' }}</p>
-    <span v-if="player?.salty" class="tag amber">SALTY MODE</span>
+    <h2 class="break">{{ player.displayName }}</h2>
+    <p class="muted break title">{{ player.salty ? 'Unreliable Source' : player.title }}</p>
+    <p class="score">{{ twoDigits(player.score) }}</p>
+    <p class="muted">{{ player.line }}</p>
+    <span v-if="player.salty" class="tag amber">SALTY MODE</span>
   </section>
 </template>
 
 <style scoped>
 .player {
   position: relative; overflow: hidden; display: grid; align-content: start; justify-items: center; gap: 6px;
-  padding: 14px 10px 16px; border: 1px solid; border-radius: 12px; text-align: center; min-width: 0;
+  padding: 14px 10px 16px; border: 1px solid color-mix(in srgb, currentColor 50%, var(--bg)); border-radius: 12px;
+  background: color-mix(in srgb, currentColor 13%, var(--bg)); text-align: center; min-width: 0;
 }
-.one { color: var(--purple); background: var(--purple-bg); border-color: var(--purple-border); }
-.two { color: var(--cyan); background: var(--cyan-bg); border-color: var(--cyan-border); }
 .salty { border-color: var(--amber); }
 h2 { font-size: 16px; font-weight: 600; text-transform: uppercase; max-width: 100%; }
 .title { max-width: 100%; min-height: 21px; }

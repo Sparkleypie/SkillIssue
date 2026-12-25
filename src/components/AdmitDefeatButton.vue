@@ -1,15 +1,15 @@
 <script setup>
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 
 // Being honest should hurt a little: it takes three presses, and the button backs away in between.
-const props = defineProps({ rival: { type: String, required: true }, color: { type: String, required: true }, disabled: Boolean });
+const props = defineProps({ rival: { type: String, required: true }, disabled: Boolean });
 const emit = defineEmits(['admit']);
 
 const step = ref(0);
 let timer;
 
 const texts = computed(() => [
-  ['ADMIT DEFEAT', `+1 ${props.rival}`],
+  ['ADMIT DEFEAT', props.rival ? `+1 ${props.rival}` : 'Pick your opponent first'],
   ['ARE YOU SURE?', 'Think of your reputation.'],
   [`FINE. ${props.rival.toUpperCase()} WAS RIGHT.`, 'This will be used against you.']
 ][step.value]);
@@ -24,11 +24,13 @@ function press() {
   step.value = 0;
   emit('admit');
 }
+// Being sure about one opponent says nothing about the next.
+watch(() => props.rival, () => { step.value = 0; });
 onUnmounted(() => clearTimeout(timer));
 </script>
 
 <template>
-  <button type="button" class="button admit" :class="[color === 'cyan' ? 'cyan' : '', `step-${step}`]" :disabled="disabled" @click="press">
+  <button type="button" class="button cyan admit" :class="`step-${step}`" :disabled="disabled" @click="press">
     <span aria-live="polite" class="break">{{ texts[0] }}<small class="break">{{ texts[1] }}</small></span>
   </button>
 </template>

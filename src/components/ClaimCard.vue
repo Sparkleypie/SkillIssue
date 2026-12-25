@@ -1,46 +1,71 @@
 <script setup>
 import { computed, ref } from 'vue';
+import CaseFile from './CaseFile.vue';
 import { formatDateTime } from '../format.js';
-import { call, isArchive, playerById, refresh, sideOf, store, toast } from '../store.js';
+import { call, isArchive, nameOf, refresh, store, toast, toneOf } from '../store.js';
 
 const props = defineProps({ point: { type: Object, required: true } });
 
 const busy = ref(false);
-const arguing = ref(false);
-const argument = ref('');
+const writing = ref(''); // the action that needs words first: 'dispute' | 'answer' | 'vote'
+const words = ref('');
 
-const winner = computed(() => playerById(props.point.winnerId)?.displayName ?? 'Someone');
-const loser = computed(() => playerById(props.point.loserId)?.displayName ?? 'Someone');
-const color = computed(() => (sideOf(props.point.winnerId) === 0 ? 'purple' : 'cyan'));
+const winner = computed(() => nameOf(props.point.winnerId));
+const loser = computed(() => nameOf(props.point.loserId));
+const can = (action) => props.point.actions.includes(action);
 
 const buttons = computed(() => (props.point.status === 'pending'
   ? { approve: ['ACCEPT DEFEAT', ''], dispute: ['DISPUTE', 'ghost'], reject: ['REJECT', 'danger'], withdraw: ['WITHDRAW CLAIM', 'ghost'] }
-  : { approve: ['DROP DISPUTE', 'ghost'], reject: ['BACK DOWN', 'ghost'] }));
+  : {
+    answer: ['ANSWER', ''], vote: ['GIVE YOUR VERDICT', ''], summon: ['ASK FOR A SECOND OPINION', 'ghost'],
+    approve: ['ACCEPT DEFEAT', 'danger'], reject: ['BACK DOWN', 'danger']
+  }));
 
 const hint = computed(() => {
+  const { point } = props;
   if (isArchive.value) return '';
-  const mine = props.point.winnerId === store.user.id;
-  if (props.point.status === 'disputed') return props.point.actions.length ? 'Whoever gives in first, loses.' : 'Negotiations are ongoing. Bring popcorn.';
-  if (mine) return `Waiting for ${loser.value} to face the truth.`;
-  return props.point.actions.length ? '' : `Waiting for ${loser.value}. Bring popcorn.`;
+  const mine = point.winnerId === store.user.id;
+  const involved = mine || point.loserId === store.user.id;
+  if (point.status === 'pending') {
+    if (mine) return `Waiting for ${loser.value} to face the truth.`;
+    return can('approve') ? '' : `Waiting for ${loser.value}. Bring popcorn.`;
+  }
+  if (point.juryAt) {
+    if (can('vote')) return point.votesNeeded === 1 ? 'Your verdict decides this. No pressure.' : 'The first side with two verdicts wins.';
+    return point.votesNeeded === 1 ? 'The next verdict decides this.' : 'The first side with two verdicts wins.';
+  }
+  if (!involved) return 'Negotiations are ongoing. Bring popcorn.';
+  const others = store.game.players.filter((player) => player.isActive).length - 2;
+  const turn = can('answer') ? 'Your turn.' : `Waiting for ${mine ? loser.value : winner.value} to answer.`;
+  if (can('summon')) return turn;
+  return `${turn} ${others > 0 && !point.answers.length ? `You can ask for a second opinion once ${winner.value} has answered.` : 'A second opinion needs a third player.'}`;
 });
 
+const forms = {
+  dispute: { label: 'YOUR COUNTERARGUMENT', placeholder: 'Technically...', send: 'FILE DISPUTE' },
+  answer: { label: 'YOUR ANSWER', placeholder: 'As I already explained...', send: 'SEND ANSWER' }
+};
 const messages = {
   approve: 'Defeat accepted. Growth is painful.',
-  reject: 'Claim rejected. Reality has been corrected.',
+  reject: 'Settled. Reality has been corrected.',
   withdraw: 'Claim withdrawn. We saw nothing.',
-  dispute: 'Dispute filed. HR has been notified.'
+  dispute: 'Dispute filed. HR has been notified.',
+  answer: 'Answer sent. Your move, opponent.',
+  summon: 'The others have been called in to judge you both.',
+  vote: 'Verdict recorded. You just made an enemy.'
 };
 
-async function act(action) {
-  if (action === 'dispute' && !arguing.value) {
-    arguing.value = true;
-    return;
-  }
+function press(action) {
+  if (['dispute', 'answer', 'vote'].includes(action)) writing.value = action;
+  else act(action);
+}
+
+async function act(action, body = {}) {
   busy.value = true;
   try {
-    await call('POST', `/points/${props.point.id}/${action}`, action === 'dispute' ? { argument: argument.value } : {});
-    arguing.value = false;
+    await call('POST', `/points/${props.point.id}/${action}`, body);
+    writing.value = '';
+    words.value = '';
     toast(messages[action]);
   } catch (error) {
     toast(error.message, { kind: 'error' });
@@ -55,25 +80,36 @@ const vFocus = { mounted: (element) => element.focus() };
 <template>
   <article class="card claim">
     <header>
-      <h3 class="break"><span :class="color">{{ winner }}</span> claims to be right.</h3>
+      <h3 class="break"><span :class="toneOf(point.winnerId)">{{ winner }}</span> claims <span :class="toneOf(point.loserId)">{{ loser }}</span> was wrong.</h3>
       <span class="tag" :class="point.status === 'disputed' ? 'red' : 'amber'">{{ point.status.toUpperCase() }}</span>
     </header>
     <blockquote class="break">{{ point.reason }}</blockquote>
-    <blockquote v-if="point.dispute" class="break objection"><span class="muted small">{{ loser }} objects:</span><br>{{ point.dispute }}</blockquote>
+    <CaseFile :point="point" />
     <p class="muted small"><time :datetime="point.createdAt">{{ formatDateTime(point.createdAt) }}</time><template v-if="hint"> · {{ hint }}</template></p>
 
-    <form v-if="arguing" class="stack" @submit.prevent="act('dispute')">
+    <form v-if="writing === 'vote' && can('vote')" class="stack" @submit.prevent>
       <div>
-        <label :for="`argument-${point.id}`">YOUR COUNTERARGUMENT</label>
-        <textarea :id="`argument-${point.id}`" v-model="argument" v-focus maxlength="500" required placeholder="Technically..." />
+        <label :for="`words-${point.id}`">WHY? (OPTIONAL)</label>
+        <textarea :id="`words-${point.id}`" v-model="words" v-focus maxlength="300" placeholder="After careful consideration..." />
+      </div>
+      <p class="muted small">Everyone can see your verdict, and you cannot change it.</p>
+      <div class="button-row">
+        <button v-for="id in [point.winnerId, point.loserId]" :key="id" type="button" class="button compact break" :disabled="busy" @click="act('vote', { sideId: id, remark: words })">{{ nameOf(id).toUpperCase() }} IS RIGHT</button>
+        <button type="button" class="button ghost compact" @click="writing = ''">NEVER MIND</button>
+      </div>
+    </form>
+    <form v-else-if="forms[writing] && can(writing)" class="stack" @submit.prevent="act(writing, { argument: words })">
+      <div>
+        <label :for="`words-${point.id}`">{{ forms[writing].label }}</label>
+        <textarea :id="`words-${point.id}`" v-model="words" v-focus maxlength="500" required :placeholder="forms[writing].placeholder" />
       </div>
       <div class="button-row">
-        <button class="button compact" :disabled="busy || !argument.trim()">FILE DISPUTE</button>
-        <button type="button" class="button ghost compact" @click="arguing = false">NEVER MIND</button>
+        <button class="button compact" :disabled="busy || !words.trim()">{{ forms[writing].send }}</button>
+        <button type="button" class="button ghost compact" @click="writing = ''">NEVER MIND</button>
       </div>
     </form>
     <div v-else-if="point.actions.length" class="button-row">
-      <button v-for="action in point.actions" :key="action" class="button compact" :class="buttons[action][1]" :disabled="busy" @click="act(action)">
+      <button v-for="action in point.actions" :key="action" class="button compact" :class="buttons[action][1]" :disabled="busy" @click="press(action)">
         {{ buttons[action][0] }}
       </button>
     </div>
@@ -81,9 +117,8 @@ const vFocus = { mounted: (element) => element.focus() };
 </template>
 
 <style scoped>
-.claim { display: grid; gap: 10px; }
+.claim { display: grid; gap: 12px; }
 header { display: flex; gap: 10px; align-items: start; justify-content: space-between; }
-h3 { font-size: 16px; font-weight: 600; }
+h3 { font-size: 16px; font-weight: 600; min-width: 0; }
 blockquote { border-left: 2px solid var(--field-border); padding-left: 12px; font-size: 15px; white-space: pre-line; }
-.objection { border-color: #7c3549; }
 </style>

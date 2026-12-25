@@ -97,10 +97,41 @@ test('months are listed newest first with a score per player', () => {
 });
 
 test('commentary follows the prototype', () => {
-  const pair = (a, b) => [{ displayName: 'Alice', score: a }, { displayName: 'Bob', score: b }];
+  const group = (...scores) => scores.map((score, index) => ({ displayName: ['Alice', 'Bob', 'Carol', 'Dave'][index], score }));
+  const pair = group;
   assert.deepEqual(commentary(pair(0, 0)), { lines: ['Awaiting first blood', 'Awaiting first blood'], summary: 'Neither ego has been damaged. Yet.' });
   assert.deepEqual(commentary(pair(1, 0)), { lines: ['Superior intellect', 'Skill issue detected'], summary: 'Alice dominates by 1 point.' });
   assert.equal(commentary(pair(2, 5)).summary, 'Bob dominates by 3 points.');
   assert.equal(commentary(pair(2, 2)).summary, 'Dead even. Both egos remain intact.');
-  assert.equal(commentary([pair(0, 0)[0], null]).summary, 'Two egos required. Recruit an opponent.');
+  assert.equal(commentary(group(0)).summary, 'Two egos required. Recruit an opponent.');
+
+  assert.equal(commentary(group(0, 0, 0)).summary, 'No ego has been damaged. Yet.');
+  assert.deepEqual(commentary(group(2, 5, 3)), {
+    lines: ['Skill issue detected', 'Superior intellect', 'Skill issue detected'], summary: 'Bob dominates by 2 points.'
+  });
+  assert.deepEqual(commentary(group(4, 4, 4, 1)), {
+    lines: ['Equally insufferable', 'Equally insufferable', 'Equally insufferable', 'Skill issue detected'],
+    summary: 'Alice, Bob and Carol share the throne. For now.'
+  });
+});
+
+test('with more players, points count per opponent and leads are measured against the best of the rest', () => {
+  const C = 3;
+  const versus = (winnerId, loserId) => ({ ...point(A), winnerId, loserId, createdBy: winnerId });
+  const { players } = scoreSeason([...times(6, () => versus(A, B)), versus(C, A), versus(C, B)], [A, B, C]);
+  assert.deepEqual(players.get(A).beaten, { [B]: 6 });
+  assert.deepEqual(players.get(C).beaten, { [A]: 1, [B]: 1 });
+  assert.equal(players.get(A).biggestLead, 6);
+  assert.equal(players.get(C).biggestLead, 0);
+  assert.equal(players.get(B).longestLosingStreak, 7);
+  assert.equal(players.get(B).biggestDeficit, 6);
+  assert.equal(players.get(C).biggestDeficit, 0, 'not having played yet is not falling behind');
+});
+
+test('second opinions are counted, and being overruled by one hurts the most', () => {
+  const gaveIn = [point(A, 'approved', { disputed: true }), point(B)];
+  const overruled = { ...point(A, 'approved', { disputed: true }), byJury: true, votes: [{ userId: 3 }, { userId: 4 }] };
+  const { players, hallOfShame } = scoreSeason([...gaveIn, overruled], [A, B, 3]);
+  assert.equal(players.get(3).verdictsGiven, 1);
+  assert.equal(hallOfShame[0].verdict, 'Overruled by a second opinion.');
 });

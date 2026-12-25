@@ -8,7 +8,10 @@ import { transaction } from './db.js';
 import { ACHIEVEMENTS, SALTY_STREAK, commentary, scoreSeason } from './game.js';
 import { MESSAGES, createPush, readSubscription } from './push.js';
 
-const DEFAULT_TITLES = ['The Dark Debugger', 'The Counterargument'];
+const DEFAULT_TITLES = [
+  'The Dark Debugger', 'The Counterargument', 'The New Challenger', "The Devil's Advocate",
+  'The Edge Case', 'The Unpaid Consultant', 'The Reply Guy', 'The Well Actually'
+];
 const DEFAULT_REASON = 'I told you so.';
 
 class HttpError extends Error {
@@ -86,68 +89,134 @@ export function createApp({
 
   function insertUser({ username, displayName, title, passwordHash, isAdmin, mustChangePassword }) {
     if (sql.userByName.get(username)) fail(409, 'That username is already taken.');
-    const season = currentSeason();
-    const slot = season.player1_id === null ? 1 : season.player2_id === null ? 2 : null;
-    const id = Number(sql.insertUser.run(
-      username, displayName, title || (slot ? DEFAULT_TITLES[slot - 1] : 'Spectator'), passwordHash, isAdmin,
-      mustChangePassword, now()
-    ).lastInsertRowid);
-    // The first two operators automatically become the contenders.
-    if (slot === 1) sql.setContenders.run(id, season.player2_id, season.id);
-    if (slot === 2) sql.setContenders.run(season.player1_id, id, season.id);
-    return sql.userById.get(id);
+    const defaultTitle = DEFAULT_TITLES[sql.allUsers.all().length % DEFAULT_TITLES.length];
+    const { lastInsertRowid } = sql.insertUser.run(
+      username, displayName, title || defaultTitle, passwordHash, isAdmin, mustChangePassword, now()
+    );
+    return sql.userById.get(lastInsertRowid);
   }
 
-  // What the signed-in user may still do with a claim. Nobody can approve their own genius,
-  // and every open claim ends with one side giving in.
+  // A point with everything that was said about it.
+  function caseById(id) {
+    const row = sql.pointById.get(id);
+    return row && { ...row, answers: sql.answersOfPoint.all(id), votes: sql.votesOfPoint.all(id) };
+  }
+
+  function casesOf(season) {
+    const byPoint = (rows) => Map.groupBy(rows, (row) => row.point_id);
+    const answers = byPoint(sql.answersOfSeason.all(season.id));
+    const votes = byPoint(sql.votesOfSeason.all(season.id));
+    return sql.pointsOfSeason.all(season.id).map((row) => ({
+      ...row, answers: answers.get(row.id) ?? [], votes: votes.get(row.id) ?? []
+    }));
+  }
+
+  // Everyone who can give a second opinion: not the two who disagree, and not accounts nobody has used yet.
+  const jurorsOf = (point) => sql.jurors.all(point.winner_id, point.loser_id).map(({ id }) => id);
+
+  // One verdict is enough while there are few others. From three on it is the first side with two,
+  // so the outcome does not depend on who happens to be fastest, and it can never end in a tie.
+  const votesNeeded = (point) =>
+    (new Set([...jurorsOf(point), ...point.votes.map((vote) => vote.user_id)]).size >= 3 ? 2 : 1);
+
+  // What the signed-in user may still do with a claim. Nobody can approve their own genius.
   function allowedActions(point, userId, seasonEnded) {
     if (seasonEnded) return [];
+    const isClaimant = userId === point.winner_id;
+    const isAccused = userId === point.loser_id;
     if (point.status === 'pending') {
-      if (userId === point.loser_id) return ['approve', 'dispute', 'reject'];
-      if (userId === point.winner_id) return ['withdraw'];
+      if (isAccused) return ['approve', 'dispute', 'reject'];
+      if (isClaimant) return ['withdraw'];
     }
     if (point.status === 'disputed') {
-      if (userId === point.loser_id) return ['approve'];
-      if (userId === point.winner_id) return ['reject'];
+      if (!isClaimant && !isAccused) {
+        const canVote = point.jury_at && jurorsOf(point).includes(userId) && !point.votes.some((vote) => vote.user_id === userId);
+        return canVote ? ['vote'] : [];
+      }
+      const actions = [];
+      // They take turns. The dispute itself was the first word of the accused.
+      if ((point.answers.at(-1)?.user_id ?? point.loser_id) !== userId) actions.push('answer');
+      // The accused has to let the claimant answer first, or the others only hear one side.
+      if (!point.jury_at && (isClaimant || point.answers.length) && jurorsOf(point).length) actions.push('summon');
+      return [...actions, isAccused ? 'approve' : 'reject'];
     }
     return [];
   }
 
-  const toPoint = (row) => ({
-    id: row.id, winnerId: row.winner_id, loserId: row.loser_id, createdBy: row.created_by,
-    reason: row.reason, status: row.status, createdAt: row.created_at,
-    dispute: row.dispute, disputedAt: row.disputed_at, decidedAt: row.decided_at
+  const toPoint = (point) => ({
+    id: point.id, winnerId: point.winner_id, loserId: point.loser_id, createdBy: point.created_by,
+    reason: point.reason, status: point.status, createdAt: point.created_at,
+    dispute: point.dispute, disputedAt: point.disputed_at,
+    answers: point.answers.map(({ id, user_id, body, created_at }) => ({ id, userId: user_id, text: body, createdAt: created_at })),
+    juryAt: point.jury_at,
+    votes: point.votes.map(({ user_id, side_id, remark, created_at }) => ({ userId: user_id, sideId: side_id, remark, createdAt: created_at })),
+    votesNeeded: point.status === 'disputed' && point.jury_at ? votesNeeded(point) : null,
+    decidedAt: point.decided_at, decidedBy: point.decided_by,
+    byJury: point.decided_by === null && ['approved', 'rejected'].includes(point.status)
   });
 
-  // Tells the other contender what `actor` just did with a claim.
-  function notifyOpponent(event, actor, pointId) {
-    const point = sql.pointById.get(pointId);
-    const opponentId = point.winner_id === actor.id ? point.loser_id : point.winner_id;
-    push.notify(opponentId, MESSAGES[event](actor.display_name, point), `point-${point.id}`);
-    if (point.status !== 'approved') return;
+  // Closes a dispute once enough second opinions agree. Returns whether that happened.
+  function settle(point) {
+    if (point.status !== 'disputed' || !point.jury_at) return false;
+    const needed = votesNeeded(point);
+    const side = [point.winner_id, point.loser_id].find((id) => point.votes.filter((vote) => vote.side_id === id).length >= needed);
+    if (!side) return false;
+    sql.decidePoint.run(side === point.winner_id ? 'approved' : 'rejected', now(), null, point.id);
+    return true;
+  }
 
+  // Fewer players can mean that a dispute already has enough second opinions.
+  function settleOpenDisputes() {
+    for (const { id } of sql.openDisputes.all()) if (settle(caseById(id))) announceVerdict(caseById(id));
+  }
+
+  // --- notifications -------------------------------------------------------
+
+  const nameOf = (id) => sql.userById.get(id).display_name;
+  const tell = (userId, event, name, point) => push.notify(userId, MESSAGES[event](name, point), `point-${point.id}`);
+
+  function announceVerdict(point) {
+    const [right, wrong] = point.status === 'approved' ? [point.winner_id, point.loser_id] : [point.loser_id, point.winner_id];
+    tell(right, 'wonVerdict', nameOf(wrong), point);
+    tell(wrong, 'lostVerdict', nameOf(right), point);
+    announceStreak(point);
+  }
+
+  function announceStreak(point) {
+    if (point.status !== 'approved') return;
     const season = currentSeason();
-    const { players } = scoreSeason(sql.pointsOfSeason.all(season.id).map(toPoint), [season.player1_id, season.player2_id]);
+    const { players } = scoreSeason(casesOf(season).map(toPoint), sql.playersOfSeason.all({ season: season.id }).map(({ id }) => id));
     if (players.get(point.loser_id)?.losingStreak === SALTY_STREAK) push.notify(point.loser_id, MESSAGES.salty(), 'salty');
+  }
+
+  // Tells the opponent what `actor` just did, and the others when they are needed.
+  function announce(event, actor, point) {
+    const { winner_id: claimant, loser_id: accused } = point;
+    tell(actor.id === claimant ? accused : claimant, event, actor.display_name, point);
+    if (event === 'summoned') {
+      for (const id of jurorsOf(point)) tell(id, 'juryDuty', `${nameOf(claimant)} or ${nameOf(accused)}`, point);
+    }
+    announceStreak(point);
   }
 
   function buildState(user, seasonNumber) {
     const season = seasonNumber === undefined ? currentSeason() : sql.seasonByNumber.get(seasonNumber);
     if (!season) fail(404, 'That season does not exist.');
 
-    const points = sql.pointsOfSeason.all(season.id).map((row) => ({
-      ...toPoint(row), actions: allowedActions(row, user.id, season.ended_at !== null)
+    const points = casesOf(season).map((point) => ({
+      ...toPoint(point), actions: allowedActions(point, user.id, season.ended_at !== null)
     }));
 
-    const slots = [season.player1_id, season.player2_id];
-    const result = scoreSeason(points, slots);
-    const players = slots.map((id) => {
-      if (id === null) return null;
-      const { displayName, title, isActive } = publicUser(sql.userById.get(id));
-      return { id, displayName, title, isActive, ...result.players.get(id) };
+    const users = sql.playersOfSeason.all({ season: season.id });
+    const result = scoreSeason(points, users.map(({ id }) => id));
+    const players = users.map((row) => {
+      const { id, displayName, title, isActive } = publicUser(row);
+      const tally = result.players.get(id);
+      const rank = 1 + users.filter((other) => result.players.get(other.id).score > tally.score).length;
+      return { id, displayName, title, isActive, rank, ...tally };
     });
     const { lines, summary } = commentary(players);
-    players.forEach((player, index) => { if (player) player.line = lines[index]; });
+    players.forEach((player, index) => { player.line = lines[index]; });
 
     return {
       me: publicUser(user),
@@ -295,48 +364,65 @@ export function createApp({
   });
 
   api.post('/points', (req, res) => {
-    const season = currentSeason();
-    const contenders = [season.player1_id, season.player2_id];
-    if (contenders.includes(null)) fail(409, 'The arena needs two contenders first.');
-    if (!contenders.includes(req.user.id)) fail(403, 'Spectators do not get to hand out points.');
-    const { winnerId } = req.body;
-    if (!contenders.includes(winnerId)) fail(400, 'That operator is not in the arena.');
+    const { winnerId, loserId } = req.body;
+    for (const id of [winnerId, loserId]) {
+      if (!Number.isInteger(id) || !sql.userById.get(id)?.is_active) fail(400, 'Pick an opponent who is in the arena. If you cannot, reload the app.');
+    }
+    if (winnerId === loserId) fail(400, 'Fighting yourself is a different kind of app.');
+    if (![winnerId, loserId].includes(req.user.id)) fail(403, 'You can only report your own battles.');
 
     const reason = text(req.body.reason, 'Reason', { max: 500 }) || DEFAULT_REASON;
-    const loserId = contenders.find((id) => id !== winnerId);
     const at = now();
     // Claiming your own point needs approval. Giving one away is an official admission of guilt.
     const isClaim = winnerId === req.user.id;
     const { lastInsertRowid } = sql.insertPoint.run(
-      season.id, winnerId, loserId, req.user.id, reason,
+      currentSeason().id, winnerId, loserId, req.user.id, reason,
       isClaim ? 'pending' : 'approved', at, isClaim ? null : at, isClaim ? null : req.user.id
     );
-    const id = Number(lastInsertRowid);
+    const point = caseById(lastInsertRowid);
     live.broadcast();
-    notifyOpponent(isClaim ? 'claimed' : 'confessed', req.user, id);
-    res.status(201).json({ id, status: isClaim ? 'pending' : 'approved' });
+    announce(isClaim ? 'claimed' : 'confessed', req.user, point);
+    res.status(201).json({ id: point.id, status: point.status });
   });
 
-  const OUTCOMES = { approve: 'approved', reject: 'rejected', withdraw: 'withdrawn', dispute: 'disputed' };
+  const decide = (status) => (point, user) => sql.decidePoint.run(status, now(), user.id, point.id);
+  const readArgument = (body) => text(body.argument, 'Your counterargument', { min: 1, max: 500 });
+
+  // What each action does, and what the opponent hears about it.
+  const MOVES = {
+    approve: { event: (point) => (point.status === 'disputed' ? 'conceded' : 'approved'), run: decide('approved') },
+    reject: { event: (point) => (point.status === 'disputed' ? 'conceded' : 'rejected'), run: decide('rejected') },
+    withdraw: { event: () => null, run: decide('withdrawn') },
+    dispute: { event: () => 'disputed', run: (point, user, body) => sql.disputePoint.run(readArgument(body), now(), point.id) },
+    answer: { event: () => 'answered', run: (point, user, body) => sql.insertAnswer.run(point.id, user.id, readArgument(body), now()) },
+    summon: { event: () => 'summoned', run: (point) => sql.summonJury.run(now(), point.id) },
+    vote: {
+      event: () => null,
+      run(point, user, { sideId, remark }) {
+        if (![point.winner_id, point.loser_id].includes(sideId)) fail(400, 'Pick one of the two.');
+        sql.insertVote.run(point.id, user.id, sideId, text(remark, 'Your remark', { max: 300 }), now());
+      }
+    }
+  };
 
   api.post('/points/:id/:action', (req, res) => {
     const { id, action } = req.params;
-    if (!Object.hasOwn(OUTCOMES, action)) fail(404, 'Unknown action.');
-    const point = /^\d{1,12}$/.test(id) ? sql.pointById.get(Number(id)) : undefined;
-    if (!point) fail(404, 'That claim does not exist.');
-    if (!allowedActions(point, req.user.id, point.season_ended_at !== null).includes(action)) {
-      fail(409, 'You cannot do that with this claim. It may have been settled already.');
+    if (!Object.hasOwn(MOVES, action)) fail(404, 'Unknown action.');
+    const before = /^\d{1,12}$/.test(id) ? caseById(Number(id)) : undefined;
+    if (!before) fail(404, 'That claim does not exist.');
+    if (!allowedActions(before, req.user.id, before.season_ended_at !== null).includes(action)) {
+      fail(409, 'You cannot do that with this claim. Something may have changed already.');
     }
-    if (action === 'dispute') {
-      sql.disputePoint.run(text(req.body.argument, 'Your counterargument', { min: 1, max: 500 }), now(), point.id);
-    } else {
-      sql.decidePoint.run(OUTCOMES[action], now(), req.user.id, point.id);
-    }
+    const byJury = transaction(db, () => {
+      MOVES[action].run(before, req.user, req.body);
+      return settle(caseById(before.id));
+    });
+    const after = caseById(before.id);
     live.broadcast();
-    // Giving in to a dispute works both ways: the loser approves or the claimant rejects.
-    const givesIn = point.status === 'disputed';
-    if (action !== 'withdraw') notifyOpponent(givesIn ? 'conceded' : OUTCOMES[action], req.user, point.id);
-    res.json({ id: point.id, status: OUTCOMES[action] });
+    const event = MOVES[action].event(before);
+    if (event) announce(event, req.user, after);
+    if (byJury) announceVerdict(after);
+    res.json({ id: after.id, status: after.status });
   });
 
   // --- admin endpoints -----------------------------------------------------
@@ -350,25 +436,8 @@ export function createApp({
   const findUser = (id) =>
     (/^\d{1,12}$/.test(id) && sql.userById.get(Number(id))) || fail(404, 'That operator does not exist.');
 
-  function readContenders({ player1Id, player2Id }) {
-    for (const id of [player1Id, player2Id]) {
-      if (id === null) continue;
-      const user = Number.isInteger(id) ? sql.userById.get(id) : undefined;
-      if (!user?.is_active) fail(400, 'Contenders must be active operators.');
-    }
-    if (player1Id !== null && player1Id === player2Id) fail(400, 'Fighting yourself is a different kind of app.');
-    return [player1Id, player2Id];
-  }
-
   admin.get('/', (req, res) => {
-    const season = currentSeason();
-    res.json({
-      users: sql.allUsers.all().map(publicUser),
-      season: {
-        number: season.number, player1Id: season.player1_id, player2Id: season.player2_id,
-        contendersLocked: Boolean(sql.anyPointInSeason.get(season.id))
-      }
-    });
+    res.json({ users: sql.allUsers.all().map(publicUser), season: { number: currentSeason().number } });
   });
 
   admin.post('/users', async (req, res) => {
@@ -394,7 +463,10 @@ export function createApp({
       body.title === undefined ? user.title : readTitle(body.title),
       isAdmin, isActive, user.id
     );
-    if (!isActive) signOutEverywhere(user.id);
+    if (!isActive) {
+      signOutEverywhere(user.id);
+      settleOpenDisputes();
+    }
     live.broadcast();
     res.json({ user: publicUser(sql.userById.get(user.id)) });
   });
@@ -413,37 +485,20 @@ export function createApp({
     if (sql.hasHistory.get({ id: user.id })) {
       fail(409, `${user.display_name} is part of the permanent record. Deactivate the account instead.`);
     }
-    transaction(db, () => {
-      const season = currentSeason();
-      const keep = (id) => (id === user.id ? null : id);
-      sql.setContenders.run(keep(season.player1_id), keep(season.player2_id), season.id);
-      sql.deleteUser.run(user.id);
-    });
+    sql.deleteUser.run(user.id);
     live.disconnect(user.id);
-    live.broadcast();
-    res.status(204).end();
-  });
-
-  admin.put('/contenders', (req, res) => {
-    const season = currentSeason();
-    const [player1Id, player2Id] = readContenders(req.body);
-    const samePair = [player1Id, player2Id].every((id) => [season.player1_id, season.player2_id].includes(id));
-    if (!samePair && sql.anyPointInSeason.get(season.id)) {
-      fail(409, 'This season already has evidence. Start a new season to change the contenders.');
-    }
-    sql.setContenders.run(player1Id, player2Id, season.id);
+    settleOpenDisputes();
     live.broadcast();
     res.status(204).end();
   });
 
   admin.post('/seasons', (req, res) => {
-    const [player1Id, player2Id] = readContenders(req.body);
     const number = transaction(db, () => {
       const season = currentSeason();
       const at = now();
       sql.expireOpenPoints.run(at, season.id);
       sql.endSeason.run(at, season.id);
-      sql.insertSeason.run(season.number + 1, player1Id, player2Id, at);
+      sql.insertSeason.run(season.number + 1, at);
       return season.number + 1;
     });
     live.broadcast();
@@ -521,17 +576,34 @@ function prepareStatements(db) {
     updatePassword: 'UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?',
     deleteUser: 'DELETE FROM users WHERE id = ?',
     hasHistory: `SELECT 1 WHERE EXISTS (SELECT 1 FROM points WHERE :id IN (winner_id, loser_id, created_by, decided_by))
+                 OR EXISTS (SELECT 1 FROM votes WHERE user_id = :id)
                  OR EXISTS (SELECT 1 FROM seasons WHERE ended_at IS NOT NULL AND :id IN (player1_id, player2_id))`,
 
     seasons: 'SELECT number FROM seasons ORDER BY number DESC',
     currentSeason: 'SELECT * FROM seasons WHERE ended_at IS NULL ORDER BY number DESC LIMIT 1',
     seasonByNumber: 'SELECT * FROM seasons WHERE number = ?',
-    setContenders: 'UPDATE seasons SET player1_id = ?, player2_id = ? WHERE id = ?',
     endSeason: 'UPDATE seasons SET ended_at = ? WHERE id = ?',
-    insertSeason: 'INSERT INTO seasons (number, player1_id, player2_id, started_at) VALUES (?, ?, ?, ?)',
+    insertSeason: 'INSERT INTO seasons (number, started_at) VALUES (?, ?)',
+    // Everyone who can play now, and whoever left a trace in this season. An old season only has the latter.
+    playersOfSeason: `SELECT * FROM users WHERE id IN (
+                        SELECT winner_id FROM points WHERE season_id = :season
+                        UNION SELECT loser_id FROM points WHERE season_id = :season
+                        UNION SELECT votes.user_id FROM votes JOIN points ON points.id = votes.point_id WHERE season_id = :season
+                        UNION SELECT player1_id FROM seasons WHERE id = :season AND player1_id IS NOT NULL
+                        UNION SELECT player2_id FROM seasons WHERE id = :season AND player2_id IS NOT NULL
+                      ) OR (is_active = 1 AND EXISTS (SELECT 1 FROM seasons WHERE id = :season AND ended_at IS NULL))
+                      ORDER BY id`,
+    jurors: 'SELECT id FROM users WHERE is_active = 1 AND must_change_password = 0 AND id NOT IN (?, ?)',
 
     pointsOfSeason: 'SELECT * FROM points WHERE season_id = ? ORDER BY id DESC',
-    anyPointInSeason: 'SELECT 1 FROM points WHERE season_id = ? LIMIT 1',
+    openDisputes: "SELECT id FROM points WHERE status = 'disputed'",
+    answersOfSeason: 'SELECT answers.* FROM answers JOIN points ON points.id = answers.point_id WHERE season_id = ? ORDER BY answers.id',
+    answersOfPoint: 'SELECT * FROM answers WHERE point_id = ? ORDER BY id',
+    insertAnswer: 'INSERT INTO answers (point_id, user_id, body, created_at) VALUES (?, ?, ?, ?)',
+    votesOfSeason: 'SELECT votes.* FROM votes JOIN points ON points.id = votes.point_id WHERE season_id = ? ORDER BY votes.created_at',
+    votesOfPoint: 'SELECT * FROM votes WHERE point_id = ? ORDER BY created_at',
+    insertVote: 'INSERT INTO votes (point_id, user_id, side_id, remark, created_at) VALUES (?, ?, ?, ?, ?)',
+    summonJury: 'UPDATE points SET jury_at = ? WHERE id = ?',
     pointById: `SELECT points.*, seasons.ended_at AS season_ended_at
                 FROM points JOIN seasons ON seasons.id = points.season_id WHERE points.id = ?`,
     insertPoint: `INSERT INTO points (season_id, winner_id, loser_id, created_by, reason, status, created_at, decided_at, decided_by)
