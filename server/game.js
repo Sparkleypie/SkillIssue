@@ -29,11 +29,14 @@ const monthOf = (iso) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 };
 
+// A rejection without a word only counts as a dispute once somebody fights it.
+const isFought = (point) => Boolean(point.disputedAt && (point.dispute !== '' || point.answers?.length || point.juryAt));
+
 // Every claim is up to two events: a dispute being filed, and the final decision.
 function toEvents(points) {
   const events = [];
   for (const point of points) {
-    if (point.disputedAt) events.push({ at: point.disputedAt, order: 0, type: 'disputed', point });
+    if (isFought(point)) events.push({ at: point.disputedAt, order: 0, type: 'disputed', point });
     if (point.status === 'approved' || point.status === 'rejected') {
       events.push({ at: point.decidedAt, order: 1, type: point.status, point });
     }
@@ -43,6 +46,8 @@ function toEvents(points) {
 }
 
 function describeDefeat(point, streak) {
+  if (point.byClock) return { pain: 3 + streak, verdict: 'Never answered. Lost by default.' };
+  if (point.byJury && !point.disputedAt) return { pain: 5 + streak, verdict: 'Stayed silent. Lost anyway.' };
   if (point.byJury) return { pain: 5 + streak, verdict: 'Overruled by a second opinion.' };
   if (point.disputedAt) return { pain: 4 + streak, verdict: 'Disputed it. Lost anyway.' };
   if (point.createdBy === point.loserId) return { pain: 2 + streak, verdict: 'Signed a full confession.' };
@@ -72,7 +77,7 @@ export function scoreSeason(points, playerIds) {
       winner.claimsRejected++;
       winner.rejectedStreak++;
       winner.longestRejectedStreak = Math.max(winner.longestRejectedStreak, winner.rejectedStreak);
-      if (point.disputedAt) loser.disputesWon++;
+      if (isFought(point)) loser.disputesWon++;
     } else {
       winner.score++;
       winner.winStreak++;

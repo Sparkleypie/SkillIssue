@@ -1,5 +1,5 @@
 <script setup>
-import { ArrowLeft, UserPlus } from '@lucide/vue';
+import { ArrowLeft, Download, UserPlus } from '@lucide/vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import BaseDialog from '../components/BaseDialog.vue';
 import { twoDigits } from '../format.js';
@@ -106,6 +106,13 @@ async function submit() {
       <h2 class="section-title">SEASON {{ twoDigits(season.number) }}</h2>
       <p class="muted season-text">A new season resets the scores and titles. Everything from this season stays in the archive.</p>
       <button class="button ghost block" @click="open('season')">START SEASON {{ twoDigits(season.number + 1) }}</button>
+    </section>
+
+    <hr>
+    <section>
+      <h2 class="section-title">BACKUP</h2>
+      <p class="muted season-text">One file with the whole game: accounts, scores, arguments and history. Download one now and then, and keep it to yourself.</p>
+      <a class="button ghost block" href="/api/admin/backup" download><Download :size="18" />DOWNLOAD BACKUP</a>
     </section>
   </template>
 

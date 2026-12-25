@@ -98,6 +98,13 @@ const MIGRATIONS = [
     created_at TEXT NOT NULL,
     PRIMARY KEY (point_id, user_id)
   ) STRICT;
+  `,
+  `
+  -- When the current deadline of an open claim started, and whether a reminder went out since.
+  -- Claims from before there was a deadline get the full time from now on.
+  ALTER TABLE points ADD COLUMN turn_at TEXT;
+  ALTER TABLE points ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0;
+  UPDATE points SET turn_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status IN ('pending', 'disputed');
   `
 ];
 

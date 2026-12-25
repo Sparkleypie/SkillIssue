@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { seedLocalAdmin } from '../server/seed.js';
 import { HANDED_OUT, PASSWORD, createClient, startArena, startServer } from './helpers.js';
@@ -114,4 +117,25 @@ test('accounts with history are kept, others can be deleted', async (t) => {
   assert.equal((await admin.delete(`/api/admin/users/${judge}`)).status, 409);
   assert.equal((await admin.delete(`/api/admin/users/${ids.rival}`)).status, 409);
   assert.equal((await witness.get('/api/state')).status, 401);
+});
+
+test('an admin can download the whole game, and it still works', async (t) => {
+  const { url, admin, rival, ids } = await startArena(t);
+  await rival.post('/api/points', { winnerId: ids.admin, loserId: ids.rival, reason: 'Worth keeping' });
+  assert.equal((await rival.get('/api/admin/backup')).status, 403);
+  assert.equal((await createClient(url).get('/api/admin/backup')).status, 401);
+
+  const response = await fetch(`${url}/api/admin/backup`, { headers: { Cookie: admin.cookie } });
+  assert.match(response.headers.get('content-disposition'), /^attachment; filename="?skillissue-\d{4}-\d\d-\d\d\.db"?$/);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const directory = mkdtempSync(join(tmpdir(), 'skillissue-'));
+  const file = join(directory, 'skillissue.db');
+  writeFileSync(file, Buffer.from(await response.arrayBuffer()));
+
+  const copy = await startServer(t, { file });
+  t.after(() => rmSync(directory, { recursive: true, force: true })); // once the copy is closed
+  const restored = createClient(copy.url);
+  assert.equal((await restored.post('/api/login', { username: 'bob', password: PASSWORD })).status, 200);
+  const { players, points } = (await restored.get('/api/state')).data;
+  assert.deepEqual([players.length, players[0].score, points[0].reason], [3, 1, 'Worth keeping']);
 });

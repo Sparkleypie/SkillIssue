@@ -48,6 +48,8 @@ test('every move in a claim reaches the opponent, and only the opponent', async 
   const second = await claim();
   await rival.post(`/api/points/${second}/reject`);
   assert.deepEqual(received(), ['bob: Alice claims you were wrong', 'alice: Bob rejected your claim']);
+  await admin.post(`/api/points/${second}/reject`);
+  assert.deepEqual(received(), ['bob: Alice let it go']);
 
   const third = await claim();
   await rival.post(`/api/points/${third}/dispute`, { argument: 'Source?' });
@@ -87,6 +89,36 @@ test('a second opinion reaches the others, and the verdict reaches both sides', 
   assert.deepEqual(received(), ['alice: Bob asked for a second opinion', 'carol: Who is right, Alice or Bob?']);
   await witness.post(`/api/points/${id}/vote`, { sideId: ids.admin });
   assert.deepEqual(received(), ['alice: The verdict is in: Bob was wrong', 'bob: The verdict is in: Alice was right', 'bob: You are now an Unreliable Source']);
+});
+
+test('whoever stays silent gets one reminder, and hears it when the time is up', async (t) => {
+  const { admin, rival, witness, ids, wait, received } = await startPhones(t);
+  await witness.post('/api/push', subscription('carol'));
+  const { id } = (await admin.post('/api/points', { winnerId: ids.admin, loserId: ids.rival })).data;
+  received();
+  wait(0.9);
+  assert.deepEqual(received(), []);
+  wait(0.2);
+  assert.deepEqual(received(), ['bob: Alice is still waiting for you']);
+  wait(0.5);
+  assert.deepEqual(received(), []);
+  wait(1.5);
+  assert.deepEqual(received(), ['alice: Time is up, the others decide', 'bob: Time is up, the others decide', 'carol: Who is right, Alice or Bob?']);
+  wait(1.1);
+  assert.deepEqual(received(), ['carol: Your verdict is still missing']);
+  await witness.post(`/api/points/${id}/vote`, { sideId: ids.admin });
+  received();
+
+  // With two players nobody else can decide, so silence loses. A new turn gets a new reminder.
+  await admin.patch(`/api/admin/users/${ids.witness}`, { isActive: false });
+  const second = (await admin.post('/api/points', { winnerId: ids.admin, loserId: ids.rival })).data.id;
+  wait(1.1);
+  await rival.post(`/api/points/${second}/dispute`, { argument: 'No' });
+  received();
+  wait(1.1);
+  assert.deepEqual(received(), ['alice: Bob is still waiting for you']);
+  wait(2);
+  assert.deepEqual(received(), ['bob: Alice ran out of time', 'alice: You ran out of time']);
 });
 
 test('a device goes quiet when it signs out, not when its session runs out', async (t) => {
@@ -165,6 +197,10 @@ test('a game from before is upgraded without losing anything, and the push keys 
       [['Mine', 0], ['The Counterargument', 0], ['The New Challenger', 0]]);
     assert.deepEqual(db.prepare('SELECT player1_id AS one, player2_id AS two FROM seasons ORDER BY number').all().map((row) => [row.one, row.two]), [[1, 2], [null, null]]);
     assert.deepEqual({ ...db.prepare('SELECT status, dispute, jury_at FROM points').get() }, { status: 'disputed', dispute: 'no', jury_at: null });
+    // The deadline is newer than this dispute, so its time starts now.
+    const { turn_at: turnAt } = db.prepare('SELECT turn_at FROM points').get();
+    assert.equal(new Date(turnAt).toISOString(), turnAt);
+    assert.ok(Math.abs(Date.now() - Date.parse(turnAt)) < 60_000);
     assert.equal(createPush(db).publicKey, publicKey);
     assert.throws(() => createPush(db, { contact: 'not a contact' }));
     db.close();

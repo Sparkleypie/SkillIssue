@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PASSWORD, createClient, startArena } from './helpers.js';
-
-const scores = async (client) => (await client.get('/api/state')).data.players.map((p) => p.score);
-const find = async (client, id) => (await client.get('/api/state')).data.points.find((p) => p.id === id);
+import { PASSWORD, addPlayers, find, scores, startArena, startDispute } from './helpers.js';
 
 test('claiming your own point needs approval from the other side', async (t) => {
   const { admin, rival, witness, ids } = await startArena(t);
@@ -54,31 +51,6 @@ test('everyone can play against everyone, but only report their own battles', as
   assert.deepEqual(players.map((p) => p.rank), [3, 1, 1]);
   assert.equal(summary, 'Bob and carol share the throne. For now.');
 });
-
-// A dispute between the admin, who claims, and the rival.
-async function startDispute(t) {
-  const arena = await startArena(t);
-  const { admin, rival, ids } = arena;
-  const { id } = (await admin.post('/api/points', { winnerId: ids.admin, loserId: ids.rival, reason: 'It was DNS' })).data;
-  assert.equal((await rival.post(`/api/points/${id}/dispute`, { argument: '  ' })).status, 400);
-  assert.equal((await rival.post(`/api/points/${id}/dispute`, { argument: 'It worked on my machine' })).status, 200);
-  const act = (client, action, body) => client.post(`/api/points/${id}/${action}`, body);
-  const actions = async (client) => (await find(client, id)).actions;
-  return { ...arena, id, act, actions };
-}
-
-// More players who have signed in before.
-async function addPlayers(url, db, admin, names) {
-  const clients = [];
-  for (const username of names) {
-    await admin.post('/api/admin/users', { username, password: PASSWORD });
-    db.exec('UPDATE users SET must_change_password = 0');
-    const client = createClient(url);
-    await client.post('/api/login', { username, password: PASSWORD });
-    clients.push(client);
-  }
-  return clients;
-}
 
 test('both sides of a dispute can keep answering, in turns, until one gives in', async (t) => {
   const { admin, rival, witness, id, act, actions } = await startDispute(t);
@@ -163,4 +135,27 @@ test('a dispute does not get stuck when players leave or never showed up', async
   assert.equal((await find(rival, id)).status, 'approved', 'one verdict is enough for the two who are left');
   assert.equal((await dave.get('/api/state')).status, 200);
   assert.equal((await erin.get('/api/state')).status, 401);
+});
+
+test('a rejection is not the end: the claimant can fight it or let it go', async (t) => {
+  const { admin, rival, witness, ids } = await startArena(t);
+  const claim = async () => {
+    const { id } = (await admin.post('/api/points', { winnerId: ids.admin, loserId: ids.rival })).data;
+    assert.equal((await rival.post(`/api/points/${id}/reject`)).data.status, 'disputed');
+    return id;
+  };
+  const dropped = await claim();
+  assert.deepEqual((await find(admin, dropped)).actions, ['answer', 'summon', 'reject']);
+  assert.deepEqual((await find(rival, dropped)).actions, ['approve']);
+  assert.equal((await admin.post(`/api/points/${dropped}/reject`)).data.status, 'rejected');
+
+  const fought = await claim();
+  await admin.post(`/api/points/${fought}/answer`, { argument: 'Explain yourself' });
+  assert.deepEqual((await find(rival, fought)).actions, ['answer', 'summon', 'approve']);
+
+  const judged = await claim();
+  await admin.post(`/api/points/${judged}/summon`);
+  assert.equal((await witness.post(`/api/points/${judged}/vote`, { sideId: ids.admin })).data.status, 'approved');
+  const { players } = (await admin.get('/api/state')).data;
+  assert.deepEqual([players[0].score, players[0].claimsRejected, players[1].disputesFiled, players[1].disputesWon], [1, 1, 2, 0]);
 });

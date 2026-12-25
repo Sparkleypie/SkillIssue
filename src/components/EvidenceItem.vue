@@ -2,7 +2,7 @@
 import { Archive, Gavel, Swords, ThumbsDown, Trophy } from '@lucide/vue';
 import { computed } from 'vue';
 import CaseFile from './CaseFile.vue';
-import { formatDateTime } from '../format.js';
+import { formatDateTime, openTag } from '../format.js';
 import { nameOf, toneOf } from '../store.js';
 
 const props = defineProps({ point: { type: Object, required: true } });
@@ -13,7 +13,7 @@ const loser = computed(() => nameOf(props.point.loserId));
 const view = computed(() => ({
   approved: { icon: Trophy, title: `${winner.value} was right, ${loser.value} was not.` },
   pending: { icon: Gavel, title: `${winner.value} claims ${loser.value} was wrong.`, tag: 'PENDING', tone: 'amber' },
-  disputed: { icon: Swords, title: `${winner.value} and ${loser.value} disagree.`, tag: 'DISPUTED', tone: 'red' },
+  disputed: { icon: Swords, title: `${winner.value} and ${loser.value} disagree.`, tag: openTag(props.point), tone: 'red' },
   rejected: { icon: ThumbsDown, title: `${winner.value} was wrong about ${loser.value}.`, tag: 'REJECTED', tone: 'red' },
   withdrawn: { icon: Archive, title: `${winner.value} took it back.`, tag: 'WITHDRAWN' },
   expired: { icon: Archive, title: `${winner.value} and ${loser.value} ran out of season.`, tag: 'EXPIRED' }
@@ -27,11 +27,16 @@ const ending = computed(() => {
   }
   if (point.status === 'approved') {
     if (point.createdBy === point.loserId) return `confessed by ${loser.value}`;
+    if (point.byClock) return `${loser.value} ran out of time`;
     return point.disputedAt ? `${loser.value} gave in` : `accepted by ${loser.value}`;
   }
-  if (point.status === 'rejected') return point.disputedAt ? `${winner.value} backed down` : `rejected by ${loser.value}`;
+  if (point.status === 'rejected') {
+    if (!point.dispute && !point.answers.length) return `rejected by ${loser.value}`;
+    return point.byClock ? `${winner.value} ran out of time` : `${winner.value} backed down`;
+  }
   return '';
 });
+const hasCaseFile = computed(() => Boolean(props.point.dispute || props.point.answers.length || props.point.juryAt));
 </script>
 
 <template>
@@ -44,7 +49,7 @@ const ending = computed(() => {
         <time :datetime="point.createdAt">{{ formatDateTime(point.createdAt) }}</time>
         <template v-if="ending"> · {{ ending }}</template>
       </p>
-      <details v-if="point.dispute !== null">
+      <details v-if="hasCaseFile">
         <summary class="small">Read the case file</summary>
         <div class="file"><CaseFile :point="point" /></div>
       </details>

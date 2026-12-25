@@ -101,7 +101,7 @@ const turnOff = () => run(pushError, async () => {
       <p v-if="pushState === 'unsupported'" class="muted">{{ pushObstacle }}</p>
       <p v-else-if="pushState === 'blocked'" class="muted">Notifications are blocked. Allow them for this app in the settings of your browser or phone, then reopen it.</p>
       <template v-else>
-        <p class="muted">Know right away when someone claims a point against you, admits defeat, fights back or needs your verdict. This is set per device.</p>
+        <p class="muted">Know right away when someone claims a point against you, admits defeat, fights back or needs your verdict, and before you run out of time. This is set per device.</p>
         <p class="error" role="alert">{{ pushError }}</p>
         <button v-if="pushState === 'on'" class="button ghost" :disabled="busy" @click="turnOff"><BellOff :size="18" />TURN OFF NOTIFICATIONS</button>
         <button v-else class="button" :disabled="busy" @click="turnOn"><Bell :size="18" />TURN ON NOTIFICATIONS</button>

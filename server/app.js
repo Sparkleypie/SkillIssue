@@ -14,6 +14,11 @@ const DEFAULT_TITLES = [
 ];
 const DEFAULT_REASON = 'I told you so.';
 
+const DAY = 24 * 60 * 60 * 1000;
+// Silence is not a defense. Whoever has to respond gets one reminder, and then runs out of time.
+const REMIND_AFTER = 1 * DAY;
+const TIME_LIMIT = 3 * DAY;
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -116,8 +121,33 @@ export function createApp({
 
   // One verdict is enough while there are few others. From three on it is the first side with two,
   // so the outcome does not depend on who happens to be fastest, and it can never end in a tie.
+  // Once the time is up, being ahead is enough.
   const votesNeeded = (point) =>
-    (new Set([...jurorsOf(point), ...point.votes.map((vote) => vote.user_id)]).size >= 3 ? 2 : 1);
+    (!isOverdue(point) && new Set([...jurorsOf(point), ...point.votes.map((vote) => vote.user_id)]).size >= 3 ? 2 : 1);
+
+  // --- deadlines
+
+  const isOpen = (point) => point.status === 'pending' || point.status === 'disputed';
+  const isOverdue = (point) => Date.now() - Date.parse(point.turn_at) >= TIME_LIMIT;
+  const opponentOf = (point, id) => (id === point.winner_id ? point.loser_id : point.winner_id);
+
+  // They take turns, and the claim itself was the first word of the claimant.
+  const turnOf = (point) => opponentOf(point, point.answers.at(-1)?.user_id ?? (point.disputed_at ? point.loser_id : point.winner_id));
+
+  // The accused said no without saying why, and the claimant has not done anything with that yet.
+  const isBareRejection = (point) => point.status === 'disputed' && point.dispute === '' && !point.answers.length && !point.jury_at;
+
+  // What happens when the time is up: the verdicts so far count, the others are called in, or
+  // whoever stayed silent loses. Letting a rejection rest is the same as accepting it.
+  function timeoutOf(point) {
+    if (point.jury_at) return 'verdict';
+    if (isBareRejection(point)) return 'rejected';
+    if (jurorsOf(point).length) return 'jury';
+    return turnOf(point) === point.loser_id ? 'approved' : 'rejected';
+  }
+
+  // Nobody loses to a clock they cannot see: it stands still until someone has signed in.
+  const isPaused = (point) => !point.jury_at && Boolean(sql.userById.get(turnOf(point)).must_change_password);
 
   // What the signed-in user may still do with a claim. Nobody can approve their own genius.
   function allowedActions(point, userId, seasonEnded) {
@@ -134,8 +164,7 @@ export function createApp({
         return canVote ? ['vote'] : [];
       }
       const actions = [];
-      // They take turns. The dispute itself was the first word of the accused.
-      if ((point.answers.at(-1)?.user_id ?? point.loser_id) !== userId) actions.push('answer');
+      if (turnOf(point) === userId) actions.push('answer');
       // The accused has to let the claimant answer first, or the others only hear one side.
       if (!point.jury_at && (isClaimant || point.answers.length) && jurorsOf(point).length) actions.push('summon');
       return [...actions, isAccused ? 'approve' : 'reject'];
@@ -151,17 +180,22 @@ export function createApp({
     juryAt: point.jury_at,
     votes: point.votes.map(({ user_id, side_id, remark, created_at }) => ({ userId: user_id, sideId: side_id, remark, createdAt: created_at })),
     votesNeeded: point.status === 'disputed' && point.jury_at ? votesNeeded(point) : null,
+    turnId: isOpen(point) ? turnOf(point) : null,
+    dueAt: isOpen(point) && !isPaused(point) ? new Date(Date.parse(point.turn_at) + TIME_LIMIT).toISOString() : null,
+    timeout: isOpen(point) ? timeoutOf(point) : null,
     decidedAt: point.decided_at, decidedBy: point.decided_by,
-    byJury: point.decided_by === null && ['approved', 'rejected'].includes(point.status)
+    byJury: isDecidedByNobody(point) && point.jury_at !== null,
+    byClock: isDecidedByNobody(point) && point.jury_at === null
   });
+  const isDecidedByNobody = (point) => point.decided_by === null && ['approved', 'rejected'].includes(point.status);
 
   // Closes a dispute once enough second opinions agree. Returns whether that happened.
   function settle(point) {
     if (point.status !== 'disputed' || !point.jury_at) return false;
-    const needed = votesNeeded(point);
-    const side = [point.winner_id, point.loser_id].find((id) => point.votes.filter((vote) => vote.side_id === id).length >= needed);
-    if (!side) return false;
-    sql.decidePoint.run(side === point.winner_id ? 'approved' : 'rejected', now(), null, point.id);
+    const forClaimant = point.votes.filter((vote) => vote.side_id === point.winner_id).length;
+    const forAccused = point.votes.length - forClaimant;
+    if (forClaimant === forAccused || Math.max(forClaimant, forAccused) < votesNeeded(point)) return false;
+    sql.decidePoint.run(forClaimant > forAccused ? 'approved' : 'rejected', now(), null, point.id);
     return true;
   }
 
@@ -170,10 +204,71 @@ export function createApp({
     for (const { id } of sql.openDisputes.all()) if (settle(caseById(id))) announceVerdict(caseById(id));
   }
 
+  // Runs every minute. One claim that goes wrong may not stop the others, or the server.
+  function checkDeadlines() {
+    let changed = false;
+    for (const { id } of sql.openPoints.all()) {
+      try {
+        const point = caseById(id);
+        if (isPaused(point)) continue;
+        if (isOverdue(point)) changed = timeIsUp(point) || changed;
+        else if (!point.reminded && Date.now() - Date.parse(point.turn_at) >= REMIND_AFTER) remind(point);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    if (changed) live.broadcast();
+  }
+
+  // Returns whether anything changed.
+  function timeIsUp(point) {
+    const outcome = timeoutOf(point);
+    if (outcome === 'verdict') {
+      if (settle(point)) {
+        announceVerdict(caseById(point.id));
+        return true;
+      }
+      // No verdicts, or as many for one as for the other. The next one decides, if there is anyone left to give it.
+      if (jurorsOf(point).some((id) => !point.votes.some((vote) => vote.user_id === id))) return false;
+      sql.dismissJury.run(now(), point.id);
+      return true;
+    }
+    if (outcome === 'jury') {
+      sql.summonJury.run(now(), now(), point.id);
+      tell(point.winner_id, 'timeForJury', nameOf(point.loser_id), point);
+      tell(point.loser_id, 'timeForJury', nameOf(point.winner_id), point);
+      callJurors(point);
+      return true;
+    }
+    sql.decidePoint.run(outcome, now(), null, point.id);
+    const [right, wrong] = outcome === 'approved' ? [point.winner_id, point.loser_id] : [point.loser_id, point.winner_id];
+    tell(right, 'wonByClock', nameOf(wrong), point);
+    tell(wrong, 'lostByClock', nameOf(right), point);
+    announceStreak(caseById(point.id));
+    return true;
+  }
+
+  function remind(point) {
+    sql.markReminded.run(point.id);
+    if (point.jury_at) {
+      const voted = point.votes.map((vote) => vote.user_id);
+      for (const id of jurorsOf(point)) if (!voted.includes(id)) tell(id, 'juryReminder', bothNames(point), point);
+      return;
+    }
+    const consequence = isBareRejection(point) ? 'the rejection stands' : timeoutOf(point) === 'jury' ? 'the others decide' : 'you lose this one';
+    const silent = turnOf(point);
+    push.notify(silent, MESSAGES.reminder(nameOf(opponentOf(point, silent)), point, consequence), `point-${point.id}`);
+  }
+
   // --- notifications -------------------------------------------------------
 
   const nameOf = (id) => sql.userById.get(id).display_name;
+  const bothNames = (point) => `${nameOf(point.winner_id)} or ${nameOf(point.loser_id)}`;
   const tell = (userId, event, name, point) => push.notify(userId, MESSAGES[event](name, point), `point-${point.id}`);
+
+  function callJurors(point) {
+    for (const id of jurorsOf(point)) tell(id, 'juryDuty', bothNames(point), point);
+  }
 
   function announceVerdict(point) {
     const [right, wrong] = point.status === 'approved' ? [point.winner_id, point.loser_id] : [point.loser_id, point.winner_id];
@@ -191,11 +286,8 @@ export function createApp({
 
   // Tells the opponent what `actor` just did, and the others when they are needed.
   function announce(event, actor, point) {
-    const { winner_id: claimant, loser_id: accused } = point;
-    tell(actor.id === claimant ? accused : claimant, event, actor.display_name, point);
-    if (event === 'summoned') {
-      for (const id of jurorsOf(point)) tell(id, 'juryDuty', `${nameOf(claimant)} or ${nameOf(accused)}`, point);
-    }
+    tell(opponentOf(point, actor.id), event, actor.display_name, point);
+    if (event === 'summoned') callJurors(point);
     announceStreak(point);
   }
 
@@ -323,6 +415,8 @@ export function createApp({
     loginThrottle.clear(key);
     if (await verifyPassword(next, req.user.password_hash)) fail(400, 'That is the password you already have. Pick a new one.');
     sql.updatePassword.run(await hashPassword(next), 0, req.user.id);
+    // Until now they could not respond to anything, so their time starts here.
+    if (req.user.must_change_password) sql.restartClocks.run({ at: now(), id: req.user.id });
     signOutEverywhere(req.user.id);
     startSession(req, res, req.user.id);
     res.status(204).end();
@@ -377,7 +471,7 @@ export function createApp({
     const isClaim = winnerId === req.user.id;
     const { lastInsertRowid } = sql.insertPoint.run(
       currentSeason().id, winnerId, loserId, req.user.id, reason,
-      isClaim ? 'pending' : 'approved', at, isClaim ? null : at, isClaim ? null : req.user.id
+      isClaim ? 'pending' : 'approved', at, isClaim ? null : at, isClaim ? null : req.user.id, isClaim ? at : null
     );
     const point = caseById(lastInsertRowid);
     live.broadcast();
@@ -391,11 +485,22 @@ export function createApp({
   // What each action does, and what the opponent hears about it.
   const MOVES = {
     approve: { event: (point) => (point.status === 'disputed' ? 'conceded' : 'approved'), run: decide('approved') },
-    reject: { event: (point) => (point.status === 'disputed' ? 'conceded' : 'rejected'), run: decide('rejected') },
+    // The accused can say no without a word, but whether that is the end of it is up to the claimant.
+    reject: {
+      event: (point) => (point.status === 'pending' ? 'rejected' : isBareRejection(point) ? 'dropped' : 'conceded'),
+      run: (point, user) => (point.status === 'pending' ? sql.disputePoint.run('', now(), now(), point.id) : decide('rejected')(point, user))
+    },
     withdraw: { event: () => null, run: decide('withdrawn') },
-    dispute: { event: () => 'disputed', run: (point, user, body) => sql.disputePoint.run(readArgument(body), now(), point.id) },
-    answer: { event: () => 'answered', run: (point, user, body) => sql.insertAnswer.run(point.id, user.id, readArgument(body), now()) },
-    summon: { event: () => 'summoned', run: (point) => sql.summonJury.run(now(), point.id) },
+    dispute: { event: () => 'disputed', run: (point, user, body) => sql.disputePoint.run(readArgument(body), now(), now(), point.id) },
+    answer: {
+      event: () => 'answered',
+      run(point, user, body) {
+        sql.insertAnswer.run(point.id, user.id, readArgument(body), now());
+        // The time for a second opinion keeps running, or an answer could stretch it forever.
+        if (!point.jury_at) sql.restartClock.run(now(), point.id);
+      }
+    },
+    summon: { event: () => 'summoned', run: (point) => sql.summonJury.run(now(), now(), point.id) },
     vote: {
       event: () => null,
       run(point, user, { sideId, remark }) {
@@ -492,6 +597,11 @@ export function createApp({
     res.status(204).end();
   });
 
+  // The whole game in one file, with everything that has not reached the main database file yet.
+  admin.get('/backup', (req, res) => {
+    res.attachment(`skillissue-${now().slice(0, 10)}.db`).type('application/vnd.sqlite3').send(Buffer.from(db.serialize()));
+  });
+
   admin.post('/seasons', (req, res) => {
     const number = transaction(db, () => {
       const season = currentSeason();
@@ -526,7 +636,17 @@ export function createApp({
     res.status(status).json({ error: message });
   });
 
-  return { app, close: () => live.close() };
+  const clock = setInterval(checkDeadlines, 60_000);
+  clock.unref();
+
+  return {
+    app,
+    checkDeadlines,
+    close() {
+      clearInterval(clock);
+      live.close();
+    }
+  };
 }
 
 // Server-sent events. They only say "something changed"; clients then fetch what they may see.
@@ -597,18 +717,24 @@ function prepareStatements(db) {
 
     pointsOfSeason: 'SELECT * FROM points WHERE season_id = ? ORDER BY id DESC',
     openDisputes: "SELECT id FROM points WHERE status = 'disputed'",
+    openPoints: "SELECT id FROM points WHERE status IN ('pending', 'disputed') ORDER BY id",
     answersOfSeason: 'SELECT answers.* FROM answers JOIN points ON points.id = answers.point_id WHERE season_id = ? ORDER BY answers.id',
     answersOfPoint: 'SELECT * FROM answers WHERE point_id = ? ORDER BY id',
     insertAnswer: 'INSERT INTO answers (point_id, user_id, body, created_at) VALUES (?, ?, ?, ?)',
     votesOfSeason: 'SELECT votes.* FROM votes JOIN points ON points.id = votes.point_id WHERE season_id = ? ORDER BY votes.created_at',
     votesOfPoint: 'SELECT * FROM votes WHERE point_id = ? ORDER BY created_at',
     insertVote: 'INSERT INTO votes (point_id, user_id, side_id, remark, created_at) VALUES (?, ?, ?, ?, ?)',
-    summonJury: 'UPDATE points SET jury_at = ? WHERE id = ?',
+    summonJury: "UPDATE points SET status = 'disputed', jury_at = ?, turn_at = ?, reminded = 0 WHERE id = ?",
+    dismissJury: 'UPDATE points SET jury_at = NULL, turn_at = ?, reminded = 0 WHERE id = ?',
+    restartClock: 'UPDATE points SET turn_at = ?, reminded = 0 WHERE id = ?',
+    restartClocks: `UPDATE points SET turn_at = :at, reminded = 0
+                    WHERE status IN ('pending', 'disputed') AND jury_at IS NULL AND :id IN (winner_id, loser_id)`,
+    markReminded: 'UPDATE points SET reminded = 1 WHERE id = ?',
     pointById: `SELECT points.*, seasons.ended_at AS season_ended_at
                 FROM points JOIN seasons ON seasons.id = points.season_id WHERE points.id = ?`,
-    insertPoint: `INSERT INTO points (season_id, winner_id, loser_id, created_by, reason, status, created_at, decided_at, decided_by)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    disputePoint: "UPDATE points SET status = 'disputed', dispute = ?, disputed_at = ? WHERE id = ?",
+    insertPoint: `INSERT INTO points (season_id, winner_id, loser_id, created_by, reason, status, created_at, decided_at, decided_by, turn_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    disputePoint: "UPDATE points SET status = 'disputed', dispute = ?, disputed_at = ?, turn_at = ?, reminded = 0 WHERE id = ?",
     decidePoint: 'UPDATE points SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?',
     expireOpenPoints: `UPDATE points SET status = 'expired', decided_at = ?
                        WHERE season_id = ? AND status IN ('pending', 'disputed')`

@@ -128,6 +128,22 @@ test('with more players, points count per opponent and leads are measured agains
   assert.equal(players.get(C).biggestDeficit, 0, 'not having played yet is not falling behind');
 });
 
+test('a rejection without a word is only a dispute once somebody fights it', () => {
+  const bare = (more = {}) => ({ ...point(A, 'rejected', { disputed: true }), dispute: '', answers: [], juryAt: null, ...more });
+  const { players } = score([bare(), bare({ answers: [{}] }), bare({ juryAt: at() })]);
+  assert.equal(players.get(A).claimsRejected, 3);
+  assert.equal(players.get(B).disputesFiled, 2);
+  assert.equal(players.get(B).disputesWon, 2);
+});
+
+test('staying silent is remembered', () => {
+  assert.equal(score([{ ...point(A), byClock: true }]).hallOfShame[0].verdict, 'Never answered. Lost by default.');
+  const ignored = { ...point(A), byJury: true };
+  const { players, hallOfShame } = score([ignored]);
+  assert.equal(hallOfShame[0].verdict, 'Stayed silent. Lost anyway.');
+  assert.equal(players.get(B).disputesFiled, 0);
+});
+
 test('second opinions are counted, and being overruled by one hurts the most', () => {
   const gaveIn = [point(A, 'approved', { disputed: true }), point(B)];
   const overruled = { ...point(A, 'approved', { disputed: true }), byJury: true, votes: [{ userId: 3 }, { userId: 4 }] };

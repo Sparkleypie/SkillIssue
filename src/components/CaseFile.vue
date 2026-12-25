@@ -7,19 +7,21 @@ import { nameOf, toneOf } from '../store.js';
 // Everything that was said about a claim, in order. Everyone can read it.
 const props = defineProps({ point: { type: Object, required: true } });
 
-const messages = computed(() => (props.point.dispute === null ? [] : [
-  { id: 'dispute', userId: props.point.loserId, text: props.point.dispute, createdAt: props.point.disputedAt },
+const messages = computed(() => [
+  ...(props.point.dispute === null ? [] : [{ id: 'dispute', userId: props.point.loserId, text: props.point.dispute, createdAt: props.point.disputedAt }]),
   ...props.point.answers
-]));
+]);
 const count = (id) => props.point.votes.filter((vote) => vote.sideId === id).length;
 </script>
 
 <template>
+  <p v-if="point.juryAt && !point.disputedAt" class="muted small">{{ nameOf(point.loserId) }} stayed silent for three days, so the others were called in.</p>
   <ol v-if="messages.length" class="thread" aria-label="Arguments">
     <li v-for="message in messages" :key="message.id" :class="toneOf(message.userId)">
       <strong class="break">{{ nameOf(message.userId) }}</strong>
       <time class="muted small" :datetime="message.createdAt">{{ formatDateTime(message.createdAt) }}</time>
-      <p class="break">{{ message.text }}</p>
+      <p v-if="message.text" class="break">{{ message.text }}</p>
+      <p v-else class="wordless">Rejected it without a word.</p>
     </li>
   </ol>
   <section v-if="point.juryAt" class="jury">
@@ -40,6 +42,7 @@ const count = (id) => props.point.votes.filter((vote) => vote.sideId === id).len
 .thread li { border-left: 2px solid currentColor; padding-left: 12px; }
 .thread strong { font-size: 14px; font-weight: 600; margin-right: 8px; }
 .thread p { color: #eeeaf7; font-size: 15px; white-space: pre-line; }
+.thread .wordless { color: var(--muted); font-style: italic; }
 .jury { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); font-size: 14px; }
 h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 1.5px; color: var(--muted); }
 .tally { margin-left: auto; font-size: 13px; letter-spacing: 0; }

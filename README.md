@@ -8,11 +8,15 @@ Friendship is temporary. Evidence is permanent.
 ## How it works
 
 - **Claim a point** and your opponent has to approve it, reject it or dispute it.
+- **A rejection is not the end**: you can fight it or let it go.
 - **Admit defeat** and your opponent gets the point immediately. The button does not make this easy.
 - **Disputes** go back and forth: both sides take turns answering until one gives in.
 - **Second opinion**: either side of a dispute can call in the other players. The accused can do so
   once the claimant has answered. One verdict decides it, or with three or more others the first
   side that gets two.
+- **Silence is not a defense**: every turn lasts three days, with a reminder after one. After that
+  the other players decide. If there are none, whoever stayed silent loses. Not fighting a
+  rejection means it stands. Once the others have had three days, being ahead is enough.
 - Lose three times in a row and you enter **Salty Mode** as an *Unreliable Source*.
 - **Everything is on the record**: every player can read every claim, argument and verdict.
 - There are also statistics, who beats whom, monthly champions, achievements, a Hall of Shame and seasons.
@@ -37,6 +41,11 @@ first becomes the admin, so do this before you share the link.
 
 Everything is stored in one SQLite database in the `/data` volume. If you mount a folder instead
 of a volume, it has to be writable for user id 1000.
+
+An admin can download a backup of the whole game in the admin panel. It contains every account,
+so keep it private. To put one back, stop the container, remove `skillissue.db`,
+`skillissue.db-wal` and `skillissue.db-shm` from the data folder, and put the backup there as
+`skillissue.db`.
 
 | Variable      | Default                             | Purpose                                                      |
 |---------------|-------------------------------------|--------------------------------------------------------------|

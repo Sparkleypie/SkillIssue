@@ -17,7 +17,7 @@ if (env.NODE_ENV === 'development' && env.SEED_ADMIN_USERNAME && env.SEED_ADMIN_
   if (seeded) console.log(`Created local admin "${env.SEED_ADMIN_USERNAME}" (password: see dev.env)`);
 }
 
-const { app, close } = createApp({
+const { app, close, checkDeadlines } = createApp({
   db,
   version: env.APP_VERSION || 'dev',
   staticDir: join(root, 'dist'),
@@ -28,6 +28,7 @@ const { app, close } = createApp({
 const server = app.listen(port, env.HOST || undefined, (error) => {
   if (error) throw error;
   console.log(`SKILL ISSUE is listening on port ${port}, evidence is stored in ${databaseFile}`);
+  checkDeadlines(); // time also passed while the server was off
 });
 
 function shutdown() {
