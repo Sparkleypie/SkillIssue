@@ -1,13 +1,14 @@
 <script setup>
-import { LogOut, ShieldUser } from '@lucide/vue';
+import { Bell, BellOff, LogOut, ShieldUser } from '@lucide/vue';
 import { reactive, ref } from 'vue';
-import { api } from '../api.js';
-import { call, refresh, signedOut, store, toast } from '../store.js';
+import { disablePush, enablePush, pushState, syncPush } from '../push.js';
+import { call, isPlayer, logout, refresh, store, toast } from '../store.js';
 
 const profile = reactive({ displayName: store.user.displayName, title: store.user.title });
 const profileError = ref('');
 const password = reactive({ current: '', next: '' });
 const passwordError = ref('');
+const pushError = ref('');
 const busy = ref(false);
 
 async function run(error, action) {
@@ -31,16 +32,22 @@ const savePassword = () => run(passwordError, async () => {
   await call('POST', '/me/password', { currentPassword: password.current, newPassword: password.next });
   Object.assign(password, { current: '', next: '' });
   toast('Access code changed. Your other devices have been signed out.');
+  // That included the notifications of this device. If this fails, the next visit tries again.
+  await syncPush().catch(() => {});
 });
 
-async function logout() {
-  try {
-    await api('POST', '/logout');
-    signedOut();
-  } catch (error) {
-    toast(error.message, { kind: 'error' });
-  }
-}
+const isApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
+const pushObstacle = !window.isSecureContext ? 'Notifications only work when this site is opened over HTTPS.'
+  : isApple ? 'On an iPhone or iPad, first add the app to your Home Screen as described below. Then open it from there and come back here.'
+    : 'This browser does not support notifications.';
+
+const turnOn = () => run(pushError, async () => {
+  if (await enablePush()) toast('Notifications are on. Ignorance is no longer an excuse.');
+});
+const turnOff = () => run(pushError, async () => {
+  await disablePush();
+  toast('Notifications are off. You can still be wrong in silence.');
+});
 </script>
 
 <template>
@@ -85,6 +92,22 @@ async function logout() {
       <p class="error" role="alert">{{ passwordError }}</p>
       <button class="button" :disabled="busy">CHANGE ACCESS CODE</button>
     </form>
+  </section>
+
+  <hr>
+  <section>
+    <h2 class="section-title">NOTIFICATIONS</h2>
+    <div class="stack">
+      <p v-if="pushState === 'unsupported'" class="muted">{{ pushObstacle }}</p>
+      <p v-else-if="pushState === 'blocked'" class="muted">Notifications are blocked. Allow them for this app in the settings of your browser or phone, then reopen it.</p>
+      <template v-else>
+        <p class="muted">Know right away when your opponent claims a point, admits defeat or fights back. This is set per device.</p>
+        <p v-if="!isPlayer" class="muted">You are a spectator, so you will not get any until you are a contender.</p>
+        <p class="error" role="alert">{{ pushError }}</p>
+        <button v-if="pushState === 'on'" class="button ghost" :disabled="busy" @click="turnOff"><BellOff :size="18" />TURN OFF NOTIFICATIONS</button>
+        <button v-else class="button" :disabled="busy" @click="turnOn"><Bell :size="18" />TURN ON NOTIFICATIONS</button>
+      </template>
+    </div>
   </section>
 
   <hr>

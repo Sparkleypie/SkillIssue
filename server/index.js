@@ -21,7 +21,8 @@ const { app, close } = createApp({
   db,
   version: env.APP_VERSION || 'dev',
   staticDir: join(root, 'dist'),
-  trustProxy: env.TRUST_PROXY || undefined
+  trustProxy: env.TRUST_PROXY || undefined,
+  pushContact: env.PUSH_CONTACT || undefined
 });
 
 const server = app.listen(port, env.HOST || undefined, (error) => {

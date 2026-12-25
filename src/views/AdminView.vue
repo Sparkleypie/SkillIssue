@@ -47,9 +47,9 @@ function open(type, user = null) {
 }
 
 const requests = {
-  create: () => ['POST', '/admin/users', { ...form }, 'Operator recruited. Hand them their access code.'],
+  create: () => ['POST', '/admin/users', { ...form }, 'Operator recruited. Hand them their access code. They have to replace it when they sign in.'],
   edit: (user) => ['PATCH', `/admin/users/${user.id}`, { ...form }, 'Operator updated.'],
-  password: (user) => ['POST', `/admin/users/${user.id}/password`, { ...form }, 'Access code replaced. Their old sessions are gone.'],
+  password: (user) => ['POST', `/admin/users/${user.id}/password`, { ...form }, 'Access code replaced. They have to pick their own when they sign in.'],
   delete: (user) => ['DELETE', `/admin/users/${user.id}`, undefined, 'Operator deleted. It is like they never argued.'],
   season: () => ['POST', '/admin/seasons', { ...form }, 'A new season begins. All egos have been reset.']
 };

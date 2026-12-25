@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seedLocalAdmin } from '../server/seed.js';
-import { PASSWORD, createClient, startArena, startServer } from './helpers.js';
+import { HANDED_OUT, PASSWORD, createClient, startArena, startServer } from './helpers.js';
 
 test('the first boot asks for an admin, exactly once', async (t) => {
   const { url } = await startServer(t);
@@ -67,6 +67,29 @@ test('deactivating or resetting an account ends its sessions', async (t) => {
   await admin.patch(`/api/admin/users/${ids.rival}`, { isActive: false });
   assert.equal((await rival.get('/api/state')).status, 401);
   assert.equal((await rival.post('/api/login', { username: 'bob', password: 'brand-new-password' })).status, 401);
+});
+
+test('a handed out password has to be replaced before anything else', async (t) => {
+  const { url, admin, ids } = await startArena(t);
+  const newcomer = createClient(url);
+  await admin.post('/api/admin/users', { username: 'dave', password: HANDED_OUT, isAdmin: true });
+  assert.equal((await newcomer.post('/api/login', { username: 'dave', password: HANDED_OUT })).data.user.mustChangePassword, true);
+  for (const path of ['/api/state', '/api/events', '/api/push', '/api/admin']) {
+    assert.equal((await newcomer.get(path)).status, 403, path);
+  }
+  assert.equal((await newcomer.post('/api/points', { winnerId: ids.admin })).status, 403);
+
+  const change = (newPassword) => newcomer.post('/api/me/password', { currentPassword: HANDED_OUT, newPassword });
+  assert.equal((await change(HANDED_OUT)).status, 400, 'keeping the same one does not count');
+  assert.equal((await newcomer.get('/api/state')).status, 403);
+  assert.equal((await change(PASSWORD)).status, 204);
+  assert.equal((await newcomer.get('/api/state')).data.me.mustChangePassword, false);
+  assert.equal((await newcomer.get('/api/admin')).status, 200);
+
+  // A reset is a handed out password too. The admin who did the setup picked their own.
+  await admin.post(`/api/admin/users/${ids.rival}/password`, { password: HANDED_OUT });
+  const { users } = (await admin.get('/api/admin')).data;
+  assert.deepEqual(users.filter((user) => user.mustChangePassword).map((user) => user.username), ['bob']);
 });
 
 test('accounts with history are kept, others can be deleted', async (t) => {

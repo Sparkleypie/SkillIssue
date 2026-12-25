@@ -28,7 +28,7 @@ export async function verifyPassword(password, stored) {
 const decoyHash = hashPassword(randomBytes(16).toString('hex'));
 export const verifyDecoy = async (password) => void (await verifyPassword(password, await decoyHash));
 
-const hashToken = (token) => createHash('sha256').update(token).digest('hex');
+export const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 export function createSessions(db) {
   const insert = db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)');
@@ -38,6 +38,9 @@ export function createSessions(db) {
   const removeOne = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
   const removeUser = db.prepare('DELETE FROM sessions WHERE user_id = ?');
   const removeExpired = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
+  // A device that is signed out on purpose also stops receiving notifications.
+  const silenceOne = db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?');
+  const silenceUser = db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?');
 
   return {
     maxAge: SESSION_DAYS * DAY,
@@ -49,8 +52,16 @@ export function createSessions(db) {
       return token;
     },
     findUser: (token) => (token ? find.get(hashToken(token), new Date().toISOString()) : undefined),
-    destroy: (token) => token && removeOne.run(hashToken(token)),
-    destroyAllFor: (userId) => removeUser.run(userId)
+    destroy(token) {
+      if (!token) return;
+      silenceOne.run(hashToken(token));
+      removeOne.run(hashToken(token));
+    },
+    destroyAllFor(userId) {
+      silenceUser.run(userId);
+      removeUser.run(userId);
+    },
+    silence: (token) => silenceOne.run(hashToken(token))
   };
 }
 

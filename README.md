@@ -14,9 +14,11 @@ Friendship is temporary. Evidence is permanent.
 - There are also statistics, monthly champions, achievements, a Hall of Shame and seasons.
 
 Scores update live on every device, and the site can be installed as an app on your phone.
+Turn on notifications in Settings to hear about every claim, confession and dispute right away.
 
 Two operators fight in the arena at a time. Everyone else with an account is a spectator.
-Only an admin can create accounts, choose the contenders and start a new season.
+Only an admin can create accounts, choose the contenders and start a new season. Whoever gets a
+password from an admin has to replace it at the first sign-in.
 
 ## Run it with Docker
 
@@ -38,9 +40,14 @@ of a volume, it has to be writable for user id 1000.
 | `DATA_DIR`    | `/data`                             | Folder for the database                                      |
 | `TZ`          | `UTC`                               | Time zone that decides when a month starts                   |
 | `TRUST_PROXY` | `loopback, linklocal, uniquelocal`  | Reverse proxies that may report the visitor's address and HTTPS |
+| `PUSH_CONTACT` | `https://example.com`               | A `mailto:` or `https:` address where push services can reach you |
 
 Put it behind a reverse proxy with HTTPS if it is reachable from the internet. Phones also need
-HTTPS to install it as an app.
+HTTPS to install it as an app and to get notifications. On an iPhone, notifications only work after
+adding the app to the Home Screen.
+
+Notifications travel, encrypted, through the push service of the browser: Google, Apple, Mozilla
+or Microsoft. The container needs outgoing HTTPS for that.
 
 ## Run it locally
 
@@ -56,6 +63,8 @@ Open <http://localhost:5173>. A local admin is created for you: `Blackstar` with
 and only listens on your own computer. The container does not have it.
 
 The local database is `data/skillissue.db`. Delete the `data` folder to start over.
+
+Notifications do not work in `npm run dev`. To try them, use `npm run build` and `npm start`.
 
 | Command         | Purpose                                                    |
 |-----------------|------------------------------------------------------------|

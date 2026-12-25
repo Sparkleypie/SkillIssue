@@ -60,6 +60,15 @@ export function signedOut() {
   Object.assign(store, { user: null, game: null, season: null, online: null });
 }
 
+export async function logout() {
+  try {
+    await api('POST', '/logout');
+    signedOut();
+  } catch (error) {
+    toast(error.message, { kind: 'error' });
+  }
+}
+
 // Runs an API call that needs a session. If that session has ended, the app returns to the login screen.
 export async function call(method, path, body) {
   try {
@@ -120,7 +129,8 @@ function pause() {
 }
 
 function resume() {
-  if (!store.user || document.hidden) return;
+  // The server keeps everything closed until a handed out password is replaced.
+  if (!store.user || store.user.mustChangePassword || document.hidden) return;
   refresh().catch(() => {});
   connect();
 }

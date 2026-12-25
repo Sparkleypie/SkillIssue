@@ -2,10 +2,11 @@ import express from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  SESSION_COOKIE, createSessions, createThrottle, hashPassword, readCookie, verifyDecoy, verifyPassword
+  SESSION_COOKIE, createSessions, createThrottle, hashPassword, hashToken, readCookie, verifyDecoy, verifyPassword
 } from './auth.js';
 import { transaction } from './db.js';
-import { ACHIEVEMENTS, commentary, scoreSeason } from './game.js';
+import { ACHIEVEMENTS, SALTY_STREAK, commentary, scoreSeason } from './game.js';
+import { MESSAGES, createPush, readSubscription } from './push.js';
 
 const DEFAULT_TITLES = ['The Dark Debugger', 'The Counterargument'];
 const DEFAULT_REASON = 'I told you so.';
@@ -48,7 +49,9 @@ function readFlag(value, label) {
 
 const now = () => new Date().toISOString();
 
-export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopback, linklocal, uniquelocal' }) {
+export function createApp({
+  db, version = 'dev', staticDir, trustProxy = 'loopback, linklocal, uniquelocal', pushContact, sendPush
+}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', trustProxy);
@@ -57,6 +60,7 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
   const loginThrottle = createThrottle();
   const sql = prepareStatements(db);
   const live = createLiveUpdates();
+  const push = createPush(db, { contact: pushContact, send: sendPush });
 
   // --- helpers -------------------------------------------------------------
 
@@ -65,7 +69,8 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
 
   const publicUser = (user) => ({
     id: user.id, username: user.username, displayName: user.display_name, title: user.title,
-    isAdmin: Boolean(user.is_admin), isActive: Boolean(user.is_active), createdAt: user.created_at
+    isAdmin: Boolean(user.is_admin), isActive: Boolean(user.is_active), createdAt: user.created_at,
+    mustChangePassword: Boolean(user.must_change_password)
   });
 
   function startSession(req, res, userId) {
@@ -79,12 +84,13 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     live.disconnect(userId);
   }
 
-  function insertUser({ username, displayName, title, passwordHash, isAdmin }) {
+  function insertUser({ username, displayName, title, passwordHash, isAdmin, mustChangePassword }) {
     if (sql.userByName.get(username)) fail(409, 'That username is already taken.');
     const season = currentSeason();
     const slot = season.player1_id === null ? 1 : season.player2_id === null ? 2 : null;
     const id = Number(sql.insertUser.run(
-      username, displayName, title || (slot ? DEFAULT_TITLES[slot - 1] : 'Spectator'), passwordHash, isAdmin, now()
+      username, displayName, title || (slot ? DEFAULT_TITLES[slot - 1] : 'Spectator'), passwordHash, isAdmin,
+      mustChangePassword, now()
     ).lastInsertRowid);
     // The first two operators automatically become the contenders.
     if (slot === 1) sql.setContenders.run(id, season.player2_id, season.id);
@@ -107,15 +113,30 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     return [];
   }
 
+  const toPoint = (row) => ({
+    id: row.id, winnerId: row.winner_id, loserId: row.loser_id, createdBy: row.created_by,
+    reason: row.reason, status: row.status, createdAt: row.created_at,
+    dispute: row.dispute, disputedAt: row.disputed_at, decidedAt: row.decided_at
+  });
+
+  // Tells the other contender what `actor` just did with a claim.
+  function notifyOpponent(event, actor, pointId) {
+    const point = sql.pointById.get(pointId);
+    const opponentId = point.winner_id === actor.id ? point.loser_id : point.winner_id;
+    push.notify(opponentId, MESSAGES[event](actor.display_name, point), `point-${point.id}`);
+    if (point.status !== 'approved') return;
+
+    const season = currentSeason();
+    const { players } = scoreSeason(sql.pointsOfSeason.all(season.id).map(toPoint), [season.player1_id, season.player2_id]);
+    if (players.get(point.loser_id)?.losingStreak === SALTY_STREAK) push.notify(point.loser_id, MESSAGES.salty(), 'salty');
+  }
+
   function buildState(user, seasonNumber) {
     const season = seasonNumber === undefined ? currentSeason() : sql.seasonByNumber.get(seasonNumber);
     if (!season) fail(404, 'That season does not exist.');
 
     const points = sql.pointsOfSeason.all(season.id).map((row) => ({
-      id: row.id, winnerId: row.winner_id, loserId: row.loser_id, createdBy: row.created_by,
-      reason: row.reason, status: row.status, createdAt: row.created_at,
-      dispute: row.dispute, disputedAt: row.disputed_at, decidedAt: row.decided_at,
-      actions: allowedActions(row, user.id, season.ended_at !== null)
+      ...toPoint(row), actions: allowedActions(row, user.id, season.ended_at !== null)
     }));
 
     const slots = [season.player1_id, season.player2_id];
@@ -186,7 +207,7 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     const passwordHash = await hashPassword(readPassword(req.body.password));
     const user = transaction(db, () => {
       alreadyDone();
-      return insertUser({ username, displayName, title: '', passwordHash, isAdmin: 1 });
+      return insertUser({ username, displayName, title: '', passwordHash, isAdmin: 1, mustChangePassword: 0 });
     });
     startSession(req, res, user.id);
     res.status(201).json({ user: publicUser(user) });
@@ -223,6 +244,28 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     next();
   });
 
+  api.post('/me/password', async (req, res) => {
+    const key = `password|${req.user.id}`;
+    if (loginThrottle.isBlocked(key)) fail(429, 'Too many failed attempts. Try again in ten minutes.');
+    const next = readPassword(req.body.newPassword);
+    const current = typeof req.body.currentPassword === 'string' ? req.body.currentPassword.slice(0, 200) : '';
+    loginThrottle.fail(key);
+    if (!(await verifyPassword(current, req.user.password_hash))) fail(403, 'Your current password is not correct.');
+    loginThrottle.clear(key);
+    if (await verifyPassword(next, req.user.password_hash)) fail(400, 'That is the password you already have. Pick a new one.');
+    sql.updatePassword.run(await hashPassword(next), 0, req.user.id);
+    signOutEverywhere(req.user.id);
+    startSession(req, res, req.user.id);
+    res.status(204).end();
+  });
+
+  // An admin knows the password of a new or reset account. Until its owner has picked another
+  // one, everything below this line is off limits.
+  api.use((req, res, next) => {
+    if (req.user.must_change_password) fail(403, 'Choose your own password first.');
+    next();
+  });
+
   api.get('/state', (req, res) => {
     const { season } = req.query;
     if (season !== undefined && !/^\d{1,6}$/.test(season)) fail(400, 'Season must be a number.');
@@ -237,17 +280,17 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     res.json({ user: publicUser(sql.userById.get(req.user.id)) });
   });
 
-  api.post('/me/password', async (req, res) => {
-    const key = `password|${req.user.id}`;
-    if (loginThrottle.isBlocked(key)) fail(429, 'Too many failed attempts. Try again in ten minutes.');
-    const next = readPassword(req.body.newPassword);
-    const current = typeof req.body.currentPassword === 'string' ? req.body.currentPassword.slice(0, 200) : '';
-    loginThrottle.fail(key);
-    if (!(await verifyPassword(current, req.user.password_hash))) fail(403, 'Your current password is not correct.');
-    loginThrottle.clear(key);
-    sql.updatePassword.run(await hashPassword(next), req.user.id);
-    signOutEverywhere(req.user.id);
-    startSession(req, res, req.user.id);
+  api.get('/push', (req, res) => res.json({ publicKey: push.publicKey }));
+
+  // Also called by devices that are already registered, to stay known after a new sign-in.
+  api.post('/push', (req, res) => {
+    const subscription = readSubscription(req.body) ?? fail(400, 'This browser uses an unknown notification service.');
+    push.save(req.user.id, hashToken(readCookie(req, SESSION_COOKIE)), subscription);
+    res.status(204).end();
+  });
+
+  api.delete('/push', (req, res) => {
+    sessions.silence(readCookie(req, SESSION_COOKIE));
     res.status(204).end();
   });
 
@@ -268,8 +311,10 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
       season.id, winnerId, loserId, req.user.id, reason,
       isClaim ? 'pending' : 'approved', at, isClaim ? null : at, isClaim ? null : req.user.id
     );
+    const id = Number(lastInsertRowid);
     live.broadcast();
-    res.status(201).json({ id: Number(lastInsertRowid), status: isClaim ? 'pending' : 'approved' });
+    notifyOpponent(isClaim ? 'claimed' : 'confessed', req.user, id);
+    res.status(201).json({ id, status: isClaim ? 'pending' : 'approved' });
   });
 
   const OUTCOMES = { approve: 'approved', reject: 'rejected', withdraw: 'withdrawn', dispute: 'disputed' };
@@ -288,6 +333,9 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
       sql.decidePoint.run(OUTCOMES[action], now(), req.user.id, point.id);
     }
     live.broadcast();
+    // Giving in to a dispute works both ways: the loser approves or the claimant rejects.
+    const givesIn = point.status === 'disputed';
+    if (action !== 'withdraw') notifyOpponent(givesIn ? 'conceded' : OUTCOMES[action], req.user, point.id);
     res.json({ id: point.id, status: OUTCOMES[action] });
   });
 
@@ -329,7 +377,7 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
     const title = readTitle(req.body.title);
     const isAdmin = readFlag(req.body.isAdmin ?? false, 'Administrator');
     const passwordHash = await hashPassword(readPassword(req.body.password));
-    const user = transaction(db, () => insertUser({ username, displayName, title, passwordHash, isAdmin }));
+    const user = transaction(db, () => insertUser({ username, displayName, title, passwordHash, isAdmin, mustChangePassword: 1 }));
     live.broadcast();
     res.status(201).json({ user: publicUser(user) });
   });
@@ -354,7 +402,7 @@ export function createApp({ db, version = 'dev', staticDir, trustProxy = 'loopba
   admin.post('/users/:id/password', async (req, res) => {
     const user = findUser(req.params.id);
     if (user.id === req.user.id) fail(409, 'Change your own password in Settings.');
-    sql.updatePassword.run(await hashPassword(readPassword(req.body.password)), user.id);
+    sql.updatePassword.run(await hashPassword(readPassword(req.body.password)), 1, user.id);
     signOutEverywhere(user.id);
     res.status(204).end();
   });
@@ -466,11 +514,11 @@ function prepareStatements(db) {
     allUsers: 'SELECT * FROM users ORDER BY id',
     userById: 'SELECT * FROM users WHERE id = ?',
     userByName: 'SELECT * FROM users WHERE username = ?',
-    insertUser: `INSERT INTO users (username, display_name, title, password_hash, is_admin, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?)`,
+    insertUser: `INSERT INTO users (username, display_name, title, password_hash, is_admin, must_change_password, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
     updateProfile: 'UPDATE users SET display_name = ?, title = ? WHERE id = ?',
     updateUser: 'UPDATE users SET display_name = ?, title = ?, is_admin = ?, is_active = ? WHERE id = ?',
-    updatePassword: 'UPDATE users SET password_hash = ? WHERE id = ?',
+    updatePassword: 'UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?',
     deleteUser: 'DELETE FROM users WHERE id = ?',
     hasHistory: `SELECT 1 WHERE EXISTS (SELECT 1 FROM points WHERE :id IN (winner_id, loser_id, created_by, decided_by))
                  OR EXISTS (SELECT 1 FROM seasons WHERE ended_at IS NOT NULL AND :id IN (player1_id, player2_id))`,

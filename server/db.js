@@ -51,6 +51,27 @@ const MIGRATIONS = [
     CHECK (winner_id <> loser_id)
   ) STRICT;
   CREATE INDEX points_season ON points(season_id);
+  `,
+  `
+  ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+
+  -- One row per device. An expired session keeps its row, so a claim still reaches someone who
+  -- has to sign in again. Signing out removes it, see createSessions.
+  CREATE TABLE push_subscriptions (
+    endpoint     TEXT PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_hash TEXT REFERENCES sessions(token_hash) ON DELETE SET NULL,
+    p256dh       TEXT NOT NULL,
+    auth         TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX push_subscriptions_user ON push_subscriptions(user_id);
+  CREATE INDEX push_subscriptions_session ON push_subscriptions(session_hash);
+
+  CREATE TABLE push_keys (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    public_key  TEXT NOT NULL,
+    private_key TEXT NOT NULL
+  ) STRICT;
   `
 ];
 

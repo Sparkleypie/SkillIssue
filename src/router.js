@@ -6,6 +6,7 @@ import AwardsView from './views/AwardsView.vue';
 import DisputesView from './views/DisputesView.vue';
 import HistoryView from './views/HistoryView.vue';
 import LoginView from './views/LoginView.vue';
+import NewCodeView from './views/NewCodeView.vue';
 import SettingsView from './views/SettingsView.vue';
 import SetupView from './views/SetupView.vue';
 
@@ -20,6 +21,7 @@ export const router = createRouter({
     { path: '/settings', name: 'settings', component: SettingsView },
     { path: '/admin', name: 'admin', component: () => import('./views/AdminView.vue'), meta: { admin: true } },
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
+    { path: '/new-code', name: 'new-code', component: NewCodeView, meta: { public: true } },
     { path: '/setup', name: 'setup', component: SetupView, meta: { public: true } },
     { path: '/:path(.*)*', redirect: '/' }
   ]
@@ -34,11 +36,13 @@ router.beforeEach(async (to) => {
   }
   if (store.setupRequired) return to.name === 'setup' ? true : { name: 'setup' };
   if (!store.user) return to.name === 'login' ? true : { name: 'login' };
+  if (store.user.mustChangePassword) return to.name === 'new-code' ? true : { name: 'new-code' };
   if (to.meta.public || (to.meta.admin && !store.user.isAdmin)) return { name: 'arena' };
   return true;
 });
 
-watch(() => Boolean(store.user), (signedIn) => {
-  if (signedIn === Boolean(router.currentRoute.value.meta.public)) router.push(signedIn ? '/' : '/login');
+const stage = () => (!store.user ? 'login' : store.user.mustChangePassword ? 'new-code' : 'arena');
+watch(stage, (name) => {
+  if (name !== 'arena' || router.currentRoute.value.meta.public) router.push({ name });
 });
 watch(() => store.setupRequired, (required) => { if (required) router.push('/setup'); });
