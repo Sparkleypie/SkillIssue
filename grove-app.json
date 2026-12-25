@@ -10,7 +10,7 @@
     "TZ": "Europe/Amsterdam",
     "PUSH_CONTACT": "https://skillissue.apps.grovestreet.zip"
   },
-  "access": { "method": "casino", "who": "developers" },
+  "access": "none",
   "egress": {
     "internet": "filtered",
     "allow": [
